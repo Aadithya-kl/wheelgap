@@ -46,7 +46,7 @@ New to this? The [Python 3.15 readiness how-to](https://wheelgap.github.io/wheel
 
 📊 **[Wheel coverage for the top 5,000 PyPI packages](https://wheelgap.github.io/tracker/)**, by platform and Python version, updated nightly.
 
-🧪 **Where the top packages stand on [Windows on ARM](https://wheelgap.github.io/tracker/platforms/windows-arm/) and [free-threaded Python](https://wheelgap.github.io/tracker/platforms/free-threaded/)**: for each popular package still missing those wheels, how it builds them, whether an open pull request already adds them, and whether that pull request's own build and tests pass on a real Windows ARM runner or keep the GIL off. With [Python's platform shifts since 2019](https://wheelgap.github.io/tracker/platforms/history/), rebuilt from PyPI's release history.
+🧪 **Where the top packages stand on [Windows on ARM](https://wheelgap.github.io/tracker/platforms/windows-arm/) and [free-threaded Python](https://wheelgap.github.io/tracker/platforms/free-threaded/)**: for each popular package still missing those wheels, how it builds them, whether an open pull request already adds them, and, where it's been tried, whether that pull request's own build settings produce wheels on a real Windows ARM runner (and pass its own tests, if it has them) or a 3.14t build that keeps the GIL off on import, as the run reported. With [Python's platform shifts since 2019](https://wheelgap.github.io/tracker/platforms/history/), rebuilt from PyPI's release history.
 
 📚 **[Case studies](https://wheelgap.github.io/wheelgap/case-studies/)**: what wheelgap found in FastAPI, pydantic, Poetry, PDM, Streamlit, Typer and other projects, each pinned to a commit you can re-run.
 
