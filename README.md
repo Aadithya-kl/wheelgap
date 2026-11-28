@@ -44,7 +44,11 @@ New to this? The [Python 3.15 readiness how-to](https://wheelgap.github.io/wheel
 
 🔎 **Try it on any public repo, in your browser: [wheelgap.github.io/tracker/check](https://wheelgap.github.io/tracker/check/).** Paste a GitHub repository. It reads the lockfile, works out the platforms the repo ships to from its CI and Dockerfiles, and lists every dependency with no prebuilt wheel there, with the release that fixes it. Nothing to install.
 
-📊 **[Wheel coverage for the top 5,000 PyPI packages](https://wheelgap.github.io/tracker/)**, by platform and Python version, updated nightly. 📚 **[Case studies](https://wheelgap.github.io/wheelgap/case-studies/)**: what wheelgap found in FastAPI, pydantic, Poetry, PDM, Streamlit, Typer and other projects, each pinned to a commit you can re-run.
+📊 **[Wheel coverage for the top 5,000 PyPI packages](https://wheelgap.github.io/tracker/)**, by platform and Python version, updated nightly.
+
+🧪 **Where the top packages stand on [Windows on ARM](https://wheelgap.github.io/tracker/platforms/windows-arm/) and [free-threaded Python](https://wheelgap.github.io/tracker/platforms/free-threaded/)**: for each popular package still missing those wheels, how it builds them, whether an open pull request already adds them, and whether that pull request's own build and tests pass on a real Windows ARM runner or keep the GIL off. With [Python's platform shifts since 2019](https://wheelgap.github.io/tracker/platforms/history/), rebuilt from PyPI's release history.
+
+📚 **[Case studies](https://wheelgap.github.io/wheelgap/case-studies/)**: what wheelgap found in FastAPI, pydantic, Poetry, PDM, Streamlit, Typer and other projects, each pinned to a commit you can re-run.
 
 ![wheelgap demo](https://raw.githubusercontent.com/wheelgap/wheelgap/main/docs/demo.gif)
 
