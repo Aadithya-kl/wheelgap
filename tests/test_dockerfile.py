@@ -7002,6 +7002,21 @@ def test_dockerfile_requirements_reads_export_options_and_quoted_names(tmp_path,
             "ARG PP\nENV PYTHONPATH=$PP\n",
             "PYTHONPATH is set by the ENV or ARG on line 5 to a value wheelgap can't read",
         ),
+        # Relative and empty entries are read against the folder pip runs in (WORKDIR /app here, or a `cd`).
+        ("COPY site/ ./s/\nENV PYTHONPATH=s\n", ":4: this COPY puts files in /app/s, which PYTHONPATH"),
+        ("COPY site/ ./\nENV PYTHONPATH=.\n", ":4: this COPY puts files in /app, which PYTHONPATH"),
+        ("COPY site/ ./\nENV PYTHONPATH=/x:\n", ":4: this COPY puts files in /app, which PYTHONPATH"),
+        ("COPY site/ ./\nENV PYTHONPATH=:/x\n", ":4: this COPY puts files in /app, which PYTHONPATH"),
+        ("COPY site/ ./\nENV PYTHONPATH=$PYTHONPATH:/x\n", ":4: this COPY puts files in /app, which PYTHONPATH"),
+        ("COPY site/ ./lib/\nWORKDIR /\nENV PYTHONPATH=app/lib\n", ":4: this COPY puts files in /app/lib"),
+        ("COPY site/ ./s/\nRUN cd s && PYTHONPATH=. pip install -r ../requirements.txt\n", "files in /app/s"),
+        ("WORKDIR $UNKNOWN\nENV PYTHONPATH=lib\n", "relative to the one pip runs in"),
+        # Clones, downloads and archives write files the Dockerfile doesn't show.
+        ("RUN git clone https://example.com/r.git /s\nENV PYTHONPATH=/s\n", ":4: this line may write files into /s"),
+        ("RUN curl -fsSL -o /s/x.py https://example.com/x.py\nENV PYTHONPATH=/s\n", ":4: .* write files into /s"),
+        ("RUN wget -P /s https://example.com/x.py\nENV PYTHONPATH=/s\n", ":4: this line may write files into /s"),
+        ("RUN tar xzf /tmp/x.tgz -C /s\nENV PYTHONPATH=/s\n", ":4: this line may write files into /s"),
+        ("RUN unzip /tmp/x.zip -d /s\nENV PYTHONPATH=/s\n", ":4: this line may write files into /s"),
     ],
 )
 def test_dockerfile_requirements_refuses_startup_code_whatever_the_order(tmp_path, lines, error):
@@ -7019,6 +7034,9 @@ def test_dockerfile_requirements_refuses_startup_code_whatever_the_order(tmp_pat
         "ENV PYTHONPATH=/app\nCOPY app/ /app/\n",
         "ENV PYTHONPATH=$PYTHONPATH:/app\nCOPY app/ /app/\n",
         "COPY site/ /s/\nENV PYTHONPATH=/elsewhere\n",
+        "COPY site/ /s/\nENV PYTHONPATH=\n",  # set empty: Python ignores it
+        "COPY app/ ./\nENV PYTHONPATH=.\n",
+        "RUN git clone https://example.com/r.git /src\nENV PYTHONPATH=/elsewhere\n",
     ],
 )
 def test_dockerfile_requirements_reads_other_code_on_pythonpath(tmp_path, lines):

@@ -344,8 +344,10 @@ copy changes the dependency set):
   adds, a `.pth` file or a package in `site-packages`, `~/.local`, and a `sitecustomize.py`, `usercustomize.py` or
   a module pip imports in a folder on `ENV PYTHONPATH`; a folder copied over `/`, `/usr` and the like is looked at
   file by file). A folder on `PYTHONPATH`, the user site under `PYTHONUSERBASE` and `PYTHONHOME`, set by `ENV`,
-  `ARG` or on the install's own `RUN`, count whichever comes first, the setting or the file, and a value of one
-  that wheelgap can't read is an error;
+  `ARG` or on the install's own `RUN`, count whichever comes first, the setting or the file; a relative entry is
+  read against the folder pip runs in and an empty one (`/x:`, `:/x`) as that folder, and a value wheelgap can't
+  read, or a relative entry where that folder isn't known, is an error. A `git clone`, `curl -o`/`-O`, `wget -O`/`-P`,
+  `tar -C` or `unzip -d` into such a folder counts as a write there;
 - `pip install pip==X` (or another pin or upper bound on pip);
 - every other `COPY --from=STAGE-OR-IMAGE` (a folder may hold installed packages: a venv, `site-packages`,
   `--target` output, wheels), also before the install, as long as it doesn't land on the image's Python (a bin

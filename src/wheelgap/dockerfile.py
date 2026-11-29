@@ -2807,6 +2807,32 @@ def _copy_over_python(
     return None
 
 
+def _write_targets(first: str | None, words: Sequence[_Word], clone: str | None) -> list[str]:
+    """The files and folders a command may write into, as written (relative to the folder it runs in): every operand
+    of cp, mv, rsync, install, ln and cpio; tar's and unzip's -C / -d / -t folder and, as they may extract there, the
+    working folder; curl's -o and --output-dir and wget's -O and -P, else the working folder; git clone's folder."""
+    texts = [word.text for word in words[1:]]
+    if first in ("cp", "mv", "rsync", "install", "ln", "tar", "bsdtar", "unzip", "cpio"):
+        targets = [
+            text[2:] if text.startswith(("-C", "-d", "-t")) and len(text) > 2 else text
+            for text in texts
+            if not text.startswith("-") or text[2:3]
+        ]
+        return [*targets, "."] if first in ("tar", "bsdtar", "unzip", "cpio") else targets
+    if first in ("curl", "wget"):
+        flags: tuple[str, ...] = (
+            ("-o", "--output", "--output-dir")
+            if first == "curl"
+            else ("-O", "--output-document", "-P", "--directory-prefix")
+        )
+        targets = [texts[i + 1] for i, text in enumerate(texts[:-1]) if text in flags]
+        targets += [text.partition("=")[2] for text in texts if text.partition("=")[0] in flags and "=" in text]
+        return [*targets, "."]  # -O, --remote-name and wget's default write into the working folder
+    if clone is not None:
+        return [clone]
+    return []
+
+
 # Where Python finds code it runs at start-up, before pip: a folder on PYTHONPATH (sitecustomize, usercustomize, a
 # module pip imports), the user site under PYTHONUSERBASE (lib/pythonX.Y/site-packages, .pth files there) and the
 # whole of PYTHONHOME.
@@ -2842,21 +2868,32 @@ def _copy_reaches(copy: _Copy, base: str) -> bool:
 
 def _python_path_problem(
     install_line: int,
-    settings: Mapping[str, tuple[str, list[str]]],
+    settings: Mapping[str, tuple[str, list[str] | None]],
+    cwd: str | None,
     copies: Sequence[_Copy],
     writes: Sequence[tuple[int, str]],
     mentions: Sequence[tuple[int, str, str | None]],
 ) -> str | None:
     """Why an install can't be answered because Python may run code at start-up that changes what pip does, or None.
-    `settings` maps PYTHONPATH, PYTHONUSERBASE and PYTHONHOME to (where it was set, its folders) as the install sees
-    them, from ENV, ARG and the RUN itself; `copies`, `writes` and `mentions` are what came before the install, in any
-    order with the settings: a file a COPY put in one of those folders counts however late the setting comes."""
-    for name, (where, folders) in settings.items():
-        if "/" in folders:
+    `settings` maps PYTHONPATH, PYTHONUSERBASE and PYTHONHOME to (where it was set, its entries as written, or None
+    when they can't be read) as the install sees them, from ENV, ARG and the RUN itself. Python reads a relative entry
+    against the folder pip runs in (`cwd`), and an empty one (`/x:`, `:/x`) as that folder itself. `copies`, `writes`
+    and `mentions` are what came before the install, in any order with the settings: a file a COPY put in one of those
+    folders counts however late the setting comes."""
+    for name, (where, entries) in settings.items():
+        if entries is None:
             return (
                 f"{name} is set {where} to a value wheelgap can't read, and Python runs code from there before pip on "
                 f"line {install_line}"
             )
+        if cwd is None and any(not entry.startswith("/") for entry in entries):
+            return (
+                f"{name} is set {where} to a folder relative to the one pip runs in (an empty entry is that folder), "
+                f"and the folder of the install on line {install_line} isn't known"
+            )
+        if not any(entries):
+            continue  # set empty (`PYTHONPATH=`): Python ignores it
+        folders = list(dict.fromkeys(posixpath.normpath(posixpath.join(cwd or "/", entry)) for entry in entries))
         for folder in folders:
             for copy in copies:
                 if copy.error is not None:
@@ -3016,9 +3053,10 @@ class _Install:
     no_python_downloads: bool = False  # `uv sync --no-python-downloads`, which stops uv fetching a Python a pin names
     uv_flags: tuple[str, ...] = ()  # the _UV_FLAGS read after `install` or `sync`, by canonical name, in order
     uv_env: frozenset[str] = frozenset()  # the UV_ settings this RUN sets, for _uv_env_problem
-    # PYTHONPATH, PYTHONUSERBASE and PYTHONHOME as this RUN sets them (inline or exported), each a list of folders;
-    # ["/"] when the value isn't known. For _python_path_problem, with the ENV and ARG ones.
-    python_env: dict[str, list[str]] = field(default_factory=dict)
+    # PYTHONPATH, PYTHONUSERBASE and PYTHONHOME as this RUN sets them (inline or exported): each one's entries as
+    # written, relative ones and empty ones (the working folder) included; None when the value isn't known. For
+    # _python_path_problem, with the ENV and ARG ones.
+    python_env: dict[str, list[str] | None] = field(default_factory=dict)
     writes: int = 0  # how many of the reader's folder_writes come before it
     pytorch: bool = False  # the explicit requirements on the exact approved index form, with no lookup
 
@@ -3274,7 +3312,7 @@ class _RunReader:
         risky_setting: str | None = None
         risky_values: dict[str, str] = {}  # UV_ settings on this RUN whose values uv refuses, by name
         uv_settings: set[str] = set()  # the UV_ settings this RUN sets (for any command: read as set for all)
-        python_env: dict[str, list[str]] = {}  # PYTHONPATH and the others as this RUN sets them (for all installs)
+        python_env: dict[str, list[str] | None] = {}  # PYTHONPATH and the others as this RUN sets them (all installs)
         uv_installs: list[_Install] = []  # the uv installs of this RUN, which read those settings
         project_environment = False  # UV_PROJECT_ENVIRONMENT set on this RUN, which a read `uv sync` refuses
         no_downloads = False  # UV_PYTHON_DOWNLOADS set on this RUN to a value that turns Python downloads off
@@ -3399,14 +3437,9 @@ class _RunReader:
                 if name == "PATH":
                     self.path = self._path_entry(value.text, f"line {number}")
                 if name in _STARTUP_PATH_VARIABLES:
-                    entries = value.text.split(":") if value.exact and "$" not in value.text else ["/"]
-                    python_env.setdefault(name, []).extend(
-                        posixpath.normpath(posixpath.join(cwd or "/", entry))
-                        if entry.startswith("/") or cwd is not None
-                        else "/"  # relative to a folder that isn't known: any
-                        for entry in entries
-                        if entry
-                    )
+                    # Entries as written: Python reads a relative or empty one against the folder pip runs in.
+                    known = value.exact and "$" not in value.text and python_env.get(name, []) is not None
+                    python_env[name] = [*(python_env.get(name) or []), *value.text.split(":")] if known else None
             if first in ("exit", "return") and not command.nested and not command.subshell:
                 exited = first
             if first == "hash" and any(word.text.startswith("-p") for word in words[1:]):
@@ -3516,11 +3549,12 @@ class _RunReader:
                 elif words and (folder := self._clone_folder(words)):
                     written.append(folder)  # the clone's folder, which its URL alone doesn't name
             self.mentions += [(number, text, cwd) for text in written]
-            if first in ("cp", "mv", "rsync", "install", "ln", "tar", "bsdtar", "unzip", "cpio"):
-                for text in [word.text for word in words[1:] if not word.text.startswith("-") or word.text[2:3]]:
-                    folder = text[2:] if text.startswith(("-C", "-d", "-t")) and len(text) > 2 else text
+            if words:
+                for folder in _write_targets(first, words, self._clone_folder(words)):
                     if folder.startswith("/") or cwd is not None:
                         self.folder_writes.append((number, posixpath.normpath(posixpath.join(cwd or "/", folder))))
+                    else:
+                        self.folder_writes.append((number, "/"))  # relative to a folder that isn't known: anywhere
             if first in ("mkdir", "touch", "ln", "install"):
                 self.created += [(number, word.text, cwd) for word in words[1:] if not word.text.startswith("-")]
             sources_only = (
@@ -4725,6 +4759,8 @@ def _dockerfile_requirements(
     uv_system = False  # ENV UV_SYSTEM_PYTHON=1: uv reads it as --system
     uv_value_errors: dict[str, str] = {}  # ENV and ARG UV_ settings whose values uv refuses, for a uv install
     uv_settings: dict[str, str] = {}  # the UV_ settings an ENV or ARG put in the environment, with where
+    # PYTHONPATH, PYTHONUSERBASE and PYTHONHOME as the last ENV or ARG set them: (line, entries as written, or None)
+    startup_env: dict[str, tuple[int, list[str] | None]] = {}
     arg_values: dict[str, bool] = {}  # the names in env that an ARG set, and whether --build-arg gave the value
     bash = False  # SHELL ["/bin/bash", "-c"]: `&>` is a redirect, not `&`
     env_names: set[str] = set()  # the names an ENV set
@@ -5035,16 +5071,22 @@ def _dockerfile_requirements(
                 "last install it reads)"
             )
         # After the lines it can't see into, which say why first: code Python runs at start-up, before pip.
-        startup = {
-            name: (f"by the ENV or ARG on line {python_dirs[name][0]}", list(python_dirs[name][1]))
-            for name in _STARTUP_PATH_VARIABLES
-            if name in python_dirs
+        startup: dict[str, tuple[str, list[str] | None]] = {
+            name: (f"by the ENV or ARG on line {line}", entries) for name, (line, entries) in startup_env.items()
         }
-        for name, folders in install.python_env.items():
+        for name, entries in install.python_env.items():
             where, before = startup.get(name, ("", []))
-            startup[name] = (f"{where + ' and ' if where else ''}on this RUN", [*before, *folders])
+            startup[name] = (
+                f"{where + ' and ' if where else ''}on this RUN",
+                None if entries is None or before is None else [*before, *entries],
+            )
         if problem := _python_path_problem(
-            number, startup, copies, reader.folder_writes[: install.writes], reader.mentions[: install.seen]
+            number,
+            startup,
+            install.cwd,
+            copies,
+            reader.folder_writes[: install.writes],
+            reader.mentions[: install.seen],
         ):
             raise DockerfileError(problem if problem.startswith("line ") else f"line {number}: {problem}")
         if dependencies and install.scripts:
@@ -5383,6 +5425,19 @@ def _dockerfile_requirements(
                 if name in _PYTHON_PATH_VARIABLES or name in _CONFIG_VARIABLES:
                     written = _written_value(args, name) if keyword == "ENV" else value
                     written = _expand_known(written, before) if written is not None else None
+                    if name in _STARTUP_PATH_VARIABLES:
+                        # Its entries as written, for _python_path_problem: `$NAME` left as written is its own unset
+                        # value, which BuildKit expands to "" (an empty entry: the working folder); any other `$` or
+                        # a value that can't be read is unknown.
+                        own = (f"${name}", f"${{{name}}}")
+                        prior = startup_env.get(name, (0, []))[1]  # [] when never set: `$NAME` is then ""
+                        entries = (
+                            None
+                            if written is None or (prior is None and any(e in own for e in written.split(":")))
+                            else [x for e in written.split(":") for x in (prior or [""] if e in own else [e])]
+                        )
+                        known = entries is not None and not any("$" in e for e in entries)
+                        startup_env[name] = (number, entries if known and name not in reader.ambiguous else None)
                     folders = [
                         posixpath.normpath(entry)
                         for entry in (written or "").split(":")
