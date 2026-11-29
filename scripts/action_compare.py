@@ -157,9 +157,24 @@ def has_fixes(data: dict) -> bool:
     )
 
 
+def how_html(how: str, parts: object) -> str:
+    """A `how`, each name, file and command in its own <code> and the prose around them plain, from its
+    `how_parts`; all of it in one <code> when they're missing or don't spell `how`."""
+    pieces = parts if isinstance(parts, list) else []
+    if (
+        not all(isinstance(p, dict) and isinstance(p.get("text"), str) for p in pieces)
+        or "".join(p["text"] for p in pieces) != how
+        or len(how) > MAX_MESSAGE
+    ):
+        return code(how, MAX_MESSAGE)
+    return "".join(
+        code(p["text"], MAX_MESSAGE) if p.get("code") is True else esc(p["text"], MAX_MESSAGE) for p in pieces
+    )
+
+
 def how_lines(data: dict) -> list[str]:
     """After the table: what to run or change for each upgrade (--fix's `how`, once each), and the notes --fix adds."""
-    hows: list[str] = []
+    hows: dict[str, str] = {}
     gap_wheels = False
     for pkg in data["worse"] + data["new"]:
         for side in pkg["targets"].values():
@@ -168,9 +183,9 @@ def how_lines(data: dict) -> list[str]:
                 continue
             how = fix.get("how")
             if fix.get("kind") == "upgrade" and isinstance(how, str) and how not in hows:
-                hows.append(how)
+                hows[how] = how_html(how, fix.get("how_parts"))
             gap_wheels = gap_wheels or fix.get("kind") == "gap_wheel" or isinstance(fix.get("gap_wheel"), dict)
-    items = [f"<li>{code(how, MAX_MESSAGE)}</li>" for how in hows]
+    items = [f"<li>{shown}</li>" for shown in hows.values()]
     if hows:
         items.append(f"<li>{esc(RESOLVE_NOTE)}</li>")
     if gap_wheels:

@@ -822,7 +822,8 @@ def how(source: Source, cells: list[Cell], code: Callable[[str], str] = _plain) 
     for releases uploaded after uv's exclude-newer, what to move it past (#822)."""
     first = _cutoff_lines(cells, code)
     edits = [c for c in cells if not _no_edit(c)]
-    relax = _relax_lines([c for c in cells if _no_edit(c)], code)
+    # A -c constraint that leaves the release out holds it back whatever the line says: relax it first.
+    relax = _relax_lines([c for c in cells if _no_edit(c) or _blocking(c, "constraint")], code)
     if not (first or relax or edits):  # a --deps dependency nothing seen holds back: pin it in the input
         edits = cells
     return first + relax + (_how(source, edits, code) if edits else [])
@@ -839,6 +840,43 @@ def _no_edit(c: Cell) -> bool:
         and c.source.kind in ("pyproject", "script")
         and ((own := constraint(c)) is None or own.allows)
     )
+
+
+def _blocking(c: Cell, via: str = "requirement") -> Constraint | None:
+    """The user's own requirement (or, with via "constraint", -c constraint) that leaves the cell's release out."""
+    own = constraint(c)
+    return own if own is not None and not own.allows and own.requirements and own.via == via else None
+
+
+def relaxed(requirement: str, version: str) -> str | None:
+    """What to write instead of a requirement that leaves `version` out (asyncpg==0.29.0 -> asyncpg>=0.30.0): at
+    least that release, then the clauses of it that still allow it and bound it from above (<3, !=2.1.1), in the
+    order written; an exclusion below the release is moot. The lock's release no longer satisfies it, so a plain
+    `uv lock` has to move it. None when it can't be read."""
+    try:
+        req, v = Requirement(requirement), Version(version)
+    except (InvalidRequirement, InvalidVersion):
+        return None
+    kept = []
+    for clause in _clauses(requirement[len(req.name) :]):
+        try:
+            s = next(iter(SpecifierSet(clause)))
+        except (InvalidSpecifier, StopIteration):
+            return None
+        if s.operator not in ("<", "<=", "!=") or not s.contains(v, prereleases=True):
+            continue
+        try:
+            if s.operator == "!=" and Version(s.version) < v:
+                continue
+        except InvalidVersion:  # a wildcard (!=0.29.*): kept
+            pass
+        kept.append(str(s))
+    return req.name + ",".join([f">={version}", *kept])
+
+
+def _clauses(spec: str) -> list[str]:
+    """A specifier's clauses as written (packaging's SpecifierSet sorts them)."""
+    return [c.strip() for c in spec.split(";", 1)[0].split(",") if c.strip()]
 
 
 def _relax_lines(cells: list[Cell], code: Callable[[str], str]) -> list[str]:
@@ -891,6 +929,27 @@ def _how(source: Source, cells: list[Cell], code: Callable[[str], str] = _plain)
             f": uv moves each to the newest release your constraints allow, so check that it's at least "
             f"{', '.join(map(code, pins))}, then run wheelgap again."
         )
+        # The project's own pin or upper bound that leaves the release out: uv lock --upgrade-package can't move past
+        # it, so the edit comes first, then a uv lock, which must re-resolve what the edit changed.
+        changes: dict[str, dict[str, str]] = {}
+        free: list[str] = []
+        for c in cells:
+            own = _blocking(c) if source.uv_script is None else None
+            written = {r: new for r in own.requirements if (new := relaxed(r, c.version or ""))} if own else {}
+            if own is not None and len(written) == len(own.requirements):
+                changes.setdefault(own.file, {}).update(written)
+            else:
+                free.append(c.row.package.name)
+        if changes and source.uv_script is None:
+            folder = str(source.uv_pyproject.parent) if source.uv_pyproject is not None else "."
+            where = "the project folder" if folder == "." else code(folder)
+            edits = "; ".join(
+                f"In {code(file if folder == '.' or source.uv_pyproject is None else str(source.uv_pyproject))}, "
+                "change " + ", ".join(f"{code(old)} to {code(new)}" for old, new in each.items())
+                for file, each in changes.items()
+            )
+            lock = "uv lock" + "".join(f" --upgrade-package {n}" for n in dict.fromkeys(free))
+            return [f"{edits}; then, in {where}, run {code(lock)}, then {code('uv sync')}{check}"]
         if source.uv_script is not None:
             return [
                 f"For {code(Path(source.uv_script).name)}'s lock, run "
@@ -1245,8 +1304,29 @@ def _gap_wheel_json(fill: gapwheels.Fill) -> dict[str, object]:
     return {"wheel": fill.wheel.wheel, "url": fill.wheel.url, "sha256": fill.wheel.sha256, "unofficial": True}
 
 
-def _constraint_json(c: Constraint) -> dict[str, object]:
-    return {"file": c.file, "requirements": list(c.requirements), "allows": c.allows, "via": c.via}
+def _constraint_json(c: Constraint, version: str | None = None) -> dict[str, object]:
+    out: dict[str, object] = {"file": c.file, "requirements": list(c.requirements), "allows": c.allows, "via": c.via}
+    if version is not None:  # an upgrade's: what to write instead of each requirement that leaves the release out
+        out["change_to"] = None if c.allows else [relaxed(r, version) for r in c.requirements]
+    return out
+
+
+# Around each code span while how_parts reads how's text; neither can be in a path, name or specifier.
+_OPEN, _CLOSE = "\x00", "\x01"
+
+
+def _marked(text: str) -> str:
+    return _OPEN + text.replace(_OPEN, "").replace(_CLOSE, "") + _CLOSE
+
+
+def how_parts(source: Source, cells: list[Cell]) -> list[dict[str, object]]:
+    """how()'s text for --json, in pieces: `code` true for each name, file or command, which the text shows bare and
+    Markdown in its own code span, so a report can make each one copyable on its own."""
+    parts: list[dict[str, object]] = []
+    for i, piece in enumerate(re.split("[\x00\x01]", " ".join(how(source, cells, _marked)))):
+        if piece:
+            parts.append({"text": piece, "code": i % 2 == 1})
+    return parts
 
 
 def to_json(cell: Cell) -> dict[str, object]:
@@ -1267,7 +1347,8 @@ def to_json(cell: Cell) -> dict[str, object]:
                 "move_past": describe(cell.cutoff[1]),
             },
             "how": " ".join(how(cell.source, [cell])),
-            "constraint": None if c is None else _constraint_json(c),
+            "how_parts": how_parts(cell.source, [cell]),
+            "constraint": None if c is None else _constraint_json(c, cell.version or ""),
             "gap_wheel": None if cell.fill is None else _gap_wheel_json(cell.fill),
         }
     if cell.kind == GAP_WHEEL and cell.fill is not None:

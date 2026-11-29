@@ -552,7 +552,14 @@ def test_the_report_shows_each_fix_and_how(fake_pypi, gap_wheels, capsys, armlib
     how = lines[lines.index("</table>") + 1 :]
     assert how[:3] == ["", "<p>How to fix:</p>", "<ul>"] and how[-1] == "</ul>"
     shown = html.unescape(text)
-    assert f"<li><code>{armlib_how(data)}</code></li>" in shown and "run uv lock --upgrade-package armlib" in shown
+    # Each folder and command in its own <code>, so it can be copied on its own; the prose around them plain.
+    folder = str(FIXTURES / "head")
+    assert (
+        f"<li>In <code>{folder}</code>, run <code>uv lock --upgrade-package armlib</code>, then <code>uv sync</code>: "
+        "uv moves each to the newest release your constraints allow, so check that it's at least "
+        "<code>armlib==1.6.0</code>, then run wheelgap again.</li>"
+    ) in shown
+    assert html.unescape(ac.how_html(armlib_how(data), None)) == f"<code>{armlib_how(data)}</code>"  # no parts
     assert f"<li>{fix.RESOLVE_NOTE}</li>" in shown
     assert "Gap wheels are unofficial" in text
 

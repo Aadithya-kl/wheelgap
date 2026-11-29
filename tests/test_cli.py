@@ -3211,7 +3211,7 @@ def _assert_matches_output_schema(data):
             gap_labels = {k for k, v in pkg["results"].items() if v in ("source", "missing")}
             assert set(pkg["fix"]) <= gap_labels
             keys = {
-                "upgrade": {"version", "prerelease", "exclude_newer", "how", "constraint", "gap_wheel"},
+                "upgrade": {"version", "prerelease", "exclude_newer", "how", "how_parts", "constraint", "gap_wheel"},
                 "gap_wheel": {"wheel", "url", "sha256", "unofficial"},
                 "none": {"reason", "abi3_only", "build_packages"},
             }
@@ -3219,6 +3219,13 @@ def _assert_matches_output_schema(data):
             by_reason = {"loses_wheel": {"drops", "blocked"}, "uv_may_fork": {"drops", "blocked", "try", "try_in"}}
             for entry in pkg["fix"].values():
                 assert set(entry) == {"kind"} | keys[entry["kind"]] | by_reason.get(entry.get("reason"), set())
+                if entry["kind"] == "upgrade":  # how in pieces, the code ones alternating with the prose
+                    assert "".join(p["text"] for p in entry["how_parts"]) == entry["how"]
+                    assert all(p["text"] for p in entry["how_parts"])
+                    c = entry["constraint"]
+                    if c is not None:
+                        assert (c["change_to"] is None) == c["allows"]
+                        assert c["allows"] or len(c["change_to"]) == len(c["requirements"])
                 if (build := entry.get("build_packages")) is not None:  # --build-info, a Linux source cell
                     assert set(build) == {"distro", "command", "packages", "needs", "distro_python"}
                     assert pkg["results"][next(k for k, v in pkg["fix"].items() if v is entry)] == "source"

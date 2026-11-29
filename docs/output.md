@@ -513,8 +513,13 @@ values have `kind` and that kind's keys:
 - `"upgrade"`: `version` (the release), `prerelease` (whether it's a pre-release, named only for a pre-release pin
   when no one final release fits every target), `exclude_newer` (`null`, or `setting`, `cutoff`, `span` and `move_past` when the
   release was uploaded after uv's exclude-newer, so the cutoff must move past `move_past` first; for a duration such
-  as `850 days`, `span` is the duration and `cutoff` is `null`, since the time it gives moves every run), `how` (what to run or change), `constraint` (`null`, or `file`,
-  `requirements`, `allows` and `via`: your own requirement, or `-c` constraint, and whether the release fits it) and
+  as `850 days`, `span` is the duration and `cutoff` is `null`, since the time it gives moves every run), `how` (what to run or change:
+  when your own pin or upper bound leaves the release out, the edit comes first, as in "In pyproject.toml, change
+  asyncpg==0.29.0 to asyncpg>=0.30.0; then, in the project folder, run uv lock, then uv sync"), `how_parts` (`how` in
+  pieces, `{"text": ..., "code": true|false}`, whose texts joined give `how`: `code` is true for each file, requirement
+  and command, so a report can show each one on its own), `constraint` (`null`, or `file`,
+  `requirements`, `allows`, `via` and `change_to`: your own requirement, or `-c` constraint, whether the release fits
+  it, and when it doesn't, what to write in place of each requirement, in order) and
   `gap_wheel` (the fallback:
   `null`, or `wheel`, `url`, `sha256` and `unofficial: true`);
 - `"gap_wheel"`: `wheel`, `url`, `sha256` and `unofficial: true`;

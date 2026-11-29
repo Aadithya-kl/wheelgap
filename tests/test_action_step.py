@@ -244,7 +244,8 @@ def test_the_fix_goes_to_the_summary_and_the_comment(run):
         assert fixed in text
         assert "<td>(new) → ● source</td><td>newer releases weren't looked up (the log says why)</td></tr>" in text
         assert "<p>How to fix:</p>" in html.unescape(text)
-        assert "run uv lock --upgrade-package armlib, then uv sync" in html.unescape(text)
+        # Each command in its own <code>, so it can be copied on its own.
+        assert "run <code>uv lock --upgrade-package armlib</code>, then <code>uv sync</code>" in html.unescape(text)
     assert writes(r) == ["api -X PATCH repos/o/r/issues/comments/9"]
     # The comment output is the body that was sent.
     comment = dict(line.split("=", 1) for line in r["output"].splitlines())["comment"]
