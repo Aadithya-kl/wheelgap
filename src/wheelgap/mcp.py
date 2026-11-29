@@ -189,11 +189,13 @@ _PYODIDE_LOCK_PROP = {
 }
 _FIX_HELP = (
     "With fix: true, as --fix does, also says which gaps a wheel on wheelgap's gap wheel index fills: 'gap_wheels' "
-    "has one entry per filled gap cell (name, version, target, wheel, url, sha256; [] when none fits), "
+    "has one entry per filled gap cell (name, version, target, wheel, url, sha256, unofficial, and fallback: true "
+    "when an upgrade fixes that cell too; [] when none fits), "
     "'gap_wheel_index' is the index to install from and 'gap_wheel_about' the page on how the wheels are built. "
     "Each gap also gets 'fix', by target: kind 'upgrade' (a newer release has the wheel: version, how), 'gap_wheel' "
-    "or 'none' (reason), and 'fix_summary' counts them; an upgrade comes first, and wheelgap doesn't resolve, so the "
-    "rest of the dependencies must allow it. "
+    "or 'none' (reason; for loses_wheel and uv_may_fork also drops and blocked, and for uv_may_fork try, the "
+    "command to try, and try_in, the folder to run it in), and 'fix_summary' counts them; an upgrade comes first, "
+    "and wheelgap doesn't resolve, so the rest of the dependencies must allow it. "
     "It costs one request to wheelgap.github.io that names no package, plus one to pypi.org per gap package "
     "positively from PyPI for its release list, as --suggest does. The wheels are unofficial: built by wheelgap "
     "from the PyPI sdist, not by the package's maintainers, so tell the user that and ask before adding the index "
@@ -1292,6 +1294,9 @@ def _run_cli(
                 for key in ("via", "direct", "fix")
                 if key in package
             }
+            for way in context.get("fix", {}).values():  # a no-fix cell's drops names targets too (#827)
+                if isinstance(drops := way.get("drops"), dict):
+                    way["drops"] = drops | {"targets": [label.get(t, t) for t in drops["targets"]]}
             # --explain's other keys (rejected wheels, tracker notes, build needs...) keep the CLI's short labels and
             # aren't part of this tool's answer.
             kept = {k: v for k, v in package.items() if k not in _EXPLAIN_ONLY}

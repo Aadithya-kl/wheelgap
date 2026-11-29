@@ -1047,6 +1047,15 @@ def _reason(reason: str, cs: list[Cell], multi_py: bool) -> str:
     return text
 
 
+def fork_try(name: str, source: Source) -> tuple[str, str | None]:
+    """A UV_MAY_FORK cell's command to try, and the folder to run it in ("." for the current one; None for a script's
+    lock, whose command names the script)."""
+    if source.uv_script is not None:  # the script's own lock: uv lock without --script relocks a project
+        return f"uv lock --script {source.uv_script} --upgrade-package {name}", None
+    folder = str(source.uv_pyproject.parent) if source.uv_pyproject is not None else "."
+    return f"uv lock --upgrade-package {name}", folder
+
+
 def _none_line(name: str, pinned: str, cs: list[Cell], multi_py: bool, ask: str | None, code: Callable) -> str:
     reasons = "; ".join(
         _reason(reason, [c for c in cs if c.reason == reason], multi_py)
@@ -1061,14 +1070,8 @@ def _none_line(name: str, pinned: str, cs: list[Cell], multi_py: bool, ask: str 
         )
         return line + (f" at {ask}" if ask else "")
     if forked := [c for c in cs if c.reason == UV_MAY_FORK]:
-        source = forked[0].source
-        if source.uv_script is not None:  # the script's own lock: uv lock without --script relocks a project
-            command = f"uv lock --script {source.uv_script} --upgrade-package {name}"
-            where = ""
-        else:
-            command = f"uv lock --upgrade-package {name}"
-            folder = str(source.uv_pyproject.parent) if source.uv_pyproject is not None else "."
-            where = " in the project folder" if folder == "." else f" in {code(folder)}"
+        command, folder = fork_try(name, forked[0].source)
+        where = "" if folder is None else " in the project folder" if folder == "." else f" in {code(folder)}"
         line += f"; uv may fork {code(name)} per Python: try {code(command)}{where} and run wheelgap again"
     # Asking upstream helps only where no release has the wheel, not for a wheel dropped elsewhere or --no-binary.
     return line + (f"; ask for a wheel: {ask}" if ask and any(c.reason == NO_NEWER for c in cs) else "")
@@ -1242,6 +1245,10 @@ def _gap_wheel_json(fill: gapwheels.Fill) -> dict[str, object]:
     return {"wheel": fill.wheel.wheel, "url": fill.wheel.url, "sha256": fill.wheel.sha256, "unofficial": True}
 
 
+def _constraint_json(c: Constraint) -> dict[str, object]:
+    return {"file": c.file, "requirements": list(c.requirements), "allows": c.allows, "via": c.via}
+
+
 def to_json(cell: Cell) -> dict[str, object]:
     """--json --fix: one gap cell's `fix`."""
     if cell.kind == UPGRADE:
@@ -1260,19 +1267,32 @@ def to_json(cell: Cell) -> dict[str, object]:
                 "move_past": describe(cell.cutoff[1]),
             },
             "how": " ".join(how(cell.source, [cell])),
-            "constraint": None
-            if c is None
-            else {"file": c.file, "requirements": list(c.requirements), "allows": c.allows, "via": c.via},
+            "constraint": None if c is None else _constraint_json(c),
             "gap_wheel": None if cell.fill is None else _gap_wheel_json(cell.fill),
         }
     if cell.kind == GAP_WHEEL and cell.fill is not None:
         return {"kind": GAP_WHEEL, **_gap_wheel_json(cell.fill)}
-    return {
+    out: dict[str, object] = {
         "kind": NONE,
         "reason": cell.reason,
         "abi3_only": cell.abi3_only,
         "build_packages": None if cell.build is None else build_json(cell.build),
     }
+    if cell.reason in (LOSES, UV_MAY_FORK):  # what the text's no-fix line says too (#827)
+        # Labelled as the row's results are: with the Python when the run checks more than one.
+        multi_py = len({t.python for t in cell.row.results}) > 1
+        out["drops"] = (
+            None
+            if cell.drops is None
+            else {
+                "version": cell.drops[0],
+                "targets": list(dict.fromkeys(t.label(multi_py) for t in cell.drops[1])),
+            }
+        )
+        out["blocked"] = None if cell.blocked is None else _constraint_json(cell.blocked)
+        if cell.reason == UV_MAY_FORK:
+            out["try"], out["try_in"] = fork_try(cell.row.package.name, cell.source)
+    return out
 
 
 def build_json(packages: SystemPackages) -> dict[str, object]:

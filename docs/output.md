@@ -500,7 +500,10 @@ one usable entry), with or without `--explain`; `--no-cache` neither reads nor s
 of the run's gaps is read again before wheelgap says no wheel fits.
 
 With `--json --fix`, the top-level `gap_wheels` list has one object per filled cell: `name`, `version`, `target` (the
-target label), `wheel` (its filename), `url` (where to download it) and `sha256`. It's `[]` when nothing fits, when
+target label), `wheel` (its filename), `url` (where to download it), `sha256`, `unofficial` (always `true`: wheelgap
+builds these wheels from PyPI's sdist, not the package's maintainers) and `fallback`: `true` when an official upgrade
+fixes the same cell (that package's `fix` there is kind `upgrade`, with this wheel as its `gap_wheel`), so the wheel is
+only for when you can't upgrade, and `false` when it's the only fix wheelgap knows. It's `[]` when nothing fits, when
 the run uses another index, or when the list couldn't be read, and absent without `--fix`. Like the other hints, it
 never changes a status, the summary or the exit code.
 
@@ -518,7 +521,18 @@ values have `kind` and that kind's keys:
 - `"none"`: `reason` (`no_newer_release`, `loses_wheel`, `uv_may_fork`, `not_looked_up`, `no_binary` or, with
   `--deps`, `held_back`: another package in the resolved tree requires a range that rules out the newer release
   with the wheel), `abi3_only` and `build_packages` (`null`, or with [`--build-info`](#build-info) the distro
-  packages to build it from source: `distro`, `command`, `packages`, `needs` and `distro_python`).
+  packages to build it from source: `distro`, `command`, `packages`, `needs` and `distro_python`). With
+  `loses_wheel` or `uv_may_fork`, also what the text's line says: `drops` (`null`, or the nearest newer release with
+  the wheel, `version`, and the `targets` it has no wheel for that the checked release has one for), `blocked`
+  (`null`, or the project's own requirement that leaves that release out, shaped like an upgrade's `constraint`) and,
+  for `uv_may_fork`, `try` (the command to try, `uv lock --upgrade-package NAME`) and `try_in` (the project folder to
+  run it in, `.` for the current one; `null` for a script's lock, whose command names the script):
+
+  ```json
+  {"kind": "none", "reason": "uv_may_fork", "abi3_only": false, "build_packages": null,
+   "drops": {"version": "2.1.0", "targets": ["3.9 linux-x86_64"]}, "blocked": null,
+   "try": "uv lock --upgrade-package numpy", "try_in": "."}
+  ```
 
 The top-level `fix_summary` counts them: `{"gaps": 6, "upgrade": 4, "gap_wheel": 2, "none": 0, "not_looked_up": 0,
 "uv_may_fork": 0}`, where `none` counts only the gaps with no known fix and `gaps` is the sum of the other five. `gap_wheels` still
