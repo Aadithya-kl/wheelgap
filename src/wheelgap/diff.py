@@ -29,13 +29,15 @@ How statuses rank, per target:
   looked up again), so its gaps there aren't the change's, and nothing there counts as worse. The same goes for a
   Python a pdm.lock's [[metadata.targets]] leave out (pdm_not_covered).
 - On a uv.lock, a new gap (a new package's, or one a package didn't have) isn't counted on a target where every path
-  to it runs through a package that is `missing` there in both lockfiles: the lock couldn't be installed there before
-  the change either (behind_missing, #808). It's still shown, in its own section and `not_counted`.
+  to it runs through a package that is `missing` there in both lockfiles, and every install that can install it
+  already needed such a package before the change, so it already failed there (behind_missing, #808). It's still
+  shown, in its own section and `not_counted`.
 """
 
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import os
 import posixpath
@@ -45,6 +47,7 @@ import sys
 import tempfile
 import tomllib
 from collections import deque
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -55,6 +58,7 @@ from . import __version__, fix, gapwheels, origin, suggest
 from .api import Result, _check_lockfile, check_packages, explain_issues_urls, make_targets, running_python
 from .check import (
     CELL,
+    Parent,
     Row,
     Status,
     applies,
@@ -78,12 +82,15 @@ from .pypi import check_index_url
 from .sources import (
     Source,
     SourceError,
+    UvSelection,
     file_kind,
     find_lockfile,
     parse_pdm_lock,
     parse_uv_lock,
     pythons_outside_lock,
     tool_table,
+    uv_extra_names,
+    uv_group_names,
 )
 from .targets import (
     DEFAULT_ANDROID_API,
@@ -171,8 +178,11 @@ def merge(results: list[Result], targets: list[Target]) -> dict[str, Package]:
     return merged
 
 
-def add_skipped(packages: dict[str, Package], source: Source, targets: list[Target]) -> None:
-    """Add the source's skipped packages on the targets that install them, as check() decides that."""
+def add_skipped(
+    packages: dict[str, Package], source: Source, targets: list[Target]
+) -> dict[Target, dict[int, Parent]] | None:
+    """Add the source's skipped packages on the targets that install them, as check() decides that. Returns the
+    reachable() it worked out per target (None without a graph), which behind_missing() reuses."""
     installed = {t: reachable(source, t) for t in targets} if source.edges is not None else None
     for i, pkg in enumerate(source.packages):
         if not pkg.skip:
@@ -184,6 +194,7 @@ def add_skipped(packages: dict[str, Package], source: Source, targets: list[Targ
         entry.skips.update(dict.fromkeys(on, pkg.skip))
         if pkg.version and pkg.version not in entry.versions:
             entry.versions.append(pkg.version)
+    return installed
 
 
 def worse(old: Status, new: Status) -> bool:
@@ -211,8 +222,8 @@ def new_gap(pkg: Package, t: Target) -> bool:
 
 
 def blocker(was: Package | None, now: Package, t: Target) -> bool:
-    """A package that can't be installed on `t` at all, before the change and after it: every entry of it installed
-    there is `missing` (no wheel and no sdist) on both sides, and neither side skips it."""
+    """A package nothing can install on `t`, before the change and after it: every entry of it installed there is
+    `missing` (no wheel and no sdist) on both sides, and neither side skips it."""
     return (
         was is not None
         and t in was.only_missing
@@ -223,7 +234,7 @@ def blocker(was: Package | None, now: Package, t: Target) -> bool:
 
 
 def _walk(
-    source: Source, by_name: dict[str, list[int]], installed: set[int], start: list[int], stop: frozenset[str]
+    source: Source, by_name: dict[str, list[int]], installed: Iterable[int], start: list[int], stop: frozenset[str]
 ) -> set[int]:
     """The entries reached from `start` along every edge of the lock (whatever its marker), to every installed entry of
     the name it names, never entering a package named in `stop`."""
@@ -241,56 +252,174 @@ def _walk(
     return seen
 
 
-def behind_missing(
-    before: dict[str, Package], after: dict[str, Package], source: Source, targets: list[Target]
-) -> dict[Target, dict[str, list[str]]]:
-    """Per target, the NEW side's packages every dependency path to which, from the project root, runs through a
-    blocker (see blocker()), each with the blockers it's behind. Such a target couldn't be installed before the change
-    either, and those packages can't change that, so compare() shows their gaps without counting them (#808).
+# What the smallest `uv sync` that installs it selects: the project's dependencies (and the manifest's requirements)
+# with no group (`--no-default-groups`), plus one extra (`--extra X`), or one group alone (`--only-group G`).
+Entry = tuple[str, str]
+MAIN: Entry = ("main", "")
 
-    The answer must never hide a gap a path around the blockers reaches, so it errs towards "not behind":
-    - only a uv.lock's graph is used, which records every dependency, extra and group of the project (and of each
-      workspace member) and the manifest's requirements, so no path to a package is missing from it. Without a graph
-      (a requirements file) nothing is behind anything, and every gap counts as before; so too for a Poetry 1.x lock,
-      whose project dependencies come from the pyproject.toml beside it, which may be missing or leave out what it
-      can't read, and then a direct dependency would look as if only a blocker needed it;
-    - the walk follows every edge of the lock whatever its marker, extra or group, to every entry of the name it
-      names, from every root and every manifest requirement or group: more paths than any install takes. It only
-      leaves out packages the check doesn't install on the target, which no real path goes through;
-    - a package is behind only when the walk reaches each of its installed entries, and reaches none of them once it
-      stops at the blockers. One the walk doesn't reach at all (the graph doesn't say why it's installed) counts."""
-    if source.edges is None or source.uv_packages is None:
+
+def _uv_project(source: Source) -> tuple[bool, int | None]:
+    """(known, the project's root): a single project (source "."), or a lock with no roots at all (a script's).
+    Not known for a virtual workspace, whose members `uv sync` picks among itself, or for more than one project."""
+    packages = source.uv_packages or []
+    project = [
+        i
+        for i in source.roots
+        if any(packages[i].get("source", {}).get(kind) == "." for kind in ("editable", "virtual"))
+    ]
+    if len(project) > 1 or (not project and source.roots):
+        return False, None
+    return True, project[0] if project else None
+
+
+def _entry_points(source: Source, by_name: dict[str, list[int]]) -> list[tuple[Entry | None, list[int]]]:
+    """Where each install starts in a uv.lock: the packages each entry (MAIN, an extra, a group) names, and `None`
+    for each workspace member that isn't the project, which `uv sync --package` can install on its own."""
+    packages = source.uv_packages or []
+    _, root = _uv_project(source)
+
+    def named(items: object) -> list[int]:
+        found: list[int] = []
+        for d in items if isinstance(items, list) else []:
+            if isinstance(d, dict) and isinstance(d.get("name"), str):
+                found += by_name.get(canonicalize_name(d["name"]), [])
+        return found
+
+    manifest = source.uv_manifest
+    main = named(manifest.get("requirements", []))
+    groups: dict[str, list[int]] = {}
+    for name, items in manifest.get("dependency-groups", {}).items():
+        groups.setdefault(canonicalize_name(name), []).extend(named(items))
+    out: list[tuple[Entry | None, list[int]]] = []
+    if root is not None:
+        main += named(packages[root].get("dependencies", []))
+        for name, items in packages[root].get("optional-dependencies", {}).items():
+            out.append((("extra", canonicalize_name(name)), named(items)))
+        for name, items in packages[root].get("dev-dependencies", {}).items():
+            groups.setdefault(canonicalize_name(name), []).extend(named(items))
+    out.insert(0, (MAIN, main))
+    out += [(("group", name), starts) for name, starts in groups.items()]
+    out += [(None, [i]) for i in source.roots if i != root]
+    return out
+
+
+def _installs(source: Source, entry: Entry, t: Target) -> set[str] | None:
+    """The names the smallest `uv sync` of `entry` installs on `t` (see Entry), as the check walks a selection; None
+    when that can't be worked out for certain: not a uv.lock with a graph, a virtual workspace, a lock with
+    `conflicts` (whose markers can turn an edge off when an item is on), or an extra or group this lock doesn't have."""
+    if source.uv_packages is None or source.edges is None or source.uv_conflicts:
+        return None
+    known, root = _uv_project(source)
+    if not known:
+        return None
+    kind, name = entry
+    packages = source.uv_packages
+    if kind == "extra":
+        if root is None or name not in uv_extra_names(packages[root]):
+            return None
+        selection = UvSelection(extras=frozenset({name}))
+    elif kind == "group":
+        groups = {canonicalize_name(g) for g in source.uv_manifest.get("dependency-groups", {})}
+        if name not in groups | (uv_group_names(packages[root]) if root is not None else frozenset()):
+            return None
+        selection = UvSelection(only_groups=frozenset({name}))
+    else:
+        selection = UvSelection()
+    view = copy.copy(source)
+    view.uv_selection, view.uv_default_groups = selection, []
+    return {source.packages[i].key for i in reachable(view, t)}
+
+
+def behind_missing(
+    before: dict[str, Package],
+    after: dict[str, Package],
+    old: Source,
+    new: Source,
+    targets: list[Target],
+    installed: dict[Target, dict[int, Parent]] | None = None,
+) -> dict[Target, dict[str, list[str]]]:
+    """Per target, the NEW side's packages whose gap compare() shows without counting (#808), each with the nearest
+    blockers (see blocker()) it's behind. Only a gap that is new on the target is looked at (a new package's, or one
+    a package didn't have before), and it's excused only when both hold:
+
+    - every dependency path to it from the project in the NEW lock runs through a blocker;
+    - every install that can install it already installed a blocker it's behind before the change, so it already
+      failed there. An install is told by where it starts (Entry: the project's dependencies, an extra, a group): for
+      each one with a path to the package, the smallest `uv sync` of it must install such a blocker in the OLD lock,
+      and a blocker in the NEW one. A package optional before (an extra, a group, another workspace member) that the
+      change makes required isn't a blocker for the default install, so what it now brings in counts.
+
+    It must never hide a gap a path around the blockers reaches, so it errs towards counting:
+    - only a uv.lock's graph is used: it records every dependency, extra and group of the project and of each
+      workspace member, and the manifest's requirements. Without a graph (a requirements file, `--deps`) nothing is
+      excused; nor in a Poetry 1.x lock, whose project dependencies come from the pyproject.toml beside it, which may
+      be missing or leave out what it can't read;
+    - the paths follow every edge of the lock whatever its marker, extra or group, to every installed entry of the
+      name it names: more paths than any install takes. A package one of them doesn't reach at all counts, and so does
+      one a workspace member other than the project reaches, or one reached from an install _installs() can't
+      work out (a lock with `conflicts`, a virtual workspace, an extra or group the OLD lock doesn't have).
+
+    `installed`: the NEW side's reachable() per target, if already worked out (add_skipped does)."""
+    if new.edges is None or new.uv_packages is None:
+        return {}
+    candidates: dict[Target, list[str]] = {}
+    for t in targets:
+        new_gaps = [
+            key for key, pkg in after.items() if new_gap(pkg, t) and (key not in before or not new_gap(before[key], t))
+        ]
+        if new_gaps:
+            candidates[t] = new_gaps
+    if not candidates:  # nothing new to excuse: no walk at all
         return {}
     by_name: dict[str, list[int]] = {}
-    for i, p in enumerate(source.packages):
+    for i, p in enumerate(new.packages):
         by_name.setdefault(p.key, []).append(i)
+    entries = _entry_points(new, by_name)
     out: dict[Target, dict[str, list[str]]] = {}
-    for t in targets:
+    cache: dict[tuple[int, Entry, Target], set[str] | None] = {}
+
+    def installs(side: Source, entry: Entry, t: Target) -> set[str] | None:
+        if (id(side), entry, t) not in cache:
+            cache[id(side), entry, t] = _installs(side, entry, t)
+        return cache[id(side), entry, t]
+
+    for t, keys in candidates.items():
         blockers = [key for key, pkg in after.items() if blocker(before.get(key), pkg, t)]
         if not blockers:
             continue
-        installed = set(reachable(source, t))
-        starts = [
-            *source.roots,
-            *(j for name, *_ in source.root_edges for j in by_name.get(canonicalize_name(name), [])),
-        ]
-
-        everything = _walk(source, by_name, installed, starts, frozenset())
-        around = _walk(source, by_name, installed, starts, frozenset(blockers))
+        on = set(installed[t] if installed is not None else reachable(new, t))
+        stop = frozenset(blockers)
+        # A package an install names but doesn't install on the target (its marker is false there) starts no path. A
+        # workspace member's walk starts at the member itself, whatever reachable() says of it.
+        here = [(entry, starts if entry is None else [i for i in starts if i in on]) for entry, starts in entries]
+        reach = [(entry, _walk(new, by_name, on, starts, frozenset())) for entry, starts in here]
+        everything = set().union(*(seen for _, seen in reach))
+        around = set().union(*(_walk(new, by_name, on, starts, stop) for _, starts in here))
         # What each blocker leads to before another blocker, to name the nearest blockers a package is behind (torch,
         # not also the packages that need torch). The last blocker on any path through one reaches the package so.
-        below = {b: _walk(source, by_name, installed, by_name.get(b, []), frozenset(blockers) - {b}) for b in blockers}
-        found: dict[str, list[str]] = {}
-        for key in after:
-            if key in blockers:
+        below = {b: _walk(new, by_name, on, by_name.get(b, []), stop - {b}) for b in blockers}
+        behind: dict[str, list[str]] = {}
+        for key in keys:
+            ids = [i for i in by_name.get(key, []) if i in on]
+            if not ids or not all(i in everything for i in ids) or any(i in around for i in ids):
                 continue
-            entries = [i for i in by_name.get(key, []) if i in installed]
-            if not entries or not all(i in everything for i in entries) or any(i in around for i in entries):
+            names = [b for b in blockers if any(i in below[b] for i in ids)]
+            if not names:
                 continue
-            if names := [after[b].name for b in blockers if any(i in below[b] for i in entries)]:
-                found[key] = names
-        if found:
-            out[t] = found
+            starts_here = [entry for entry, seen in reach if any(i in seen for i in ids)]
+            if any(entry is None for entry in starts_here):
+                continue
+            if all(
+                (was := installs(old, entry, t)) is not None
+                and any(b in was for b in names)
+                and (now := installs(new, entry, t)) is not None
+                and any(b in now for b in blockers)
+                for entry in starts_here
+                if entry is not None
+            ):
+                behind[key] = [after[b].name for b in names]
+        if behind:
+            out[t] = behind
     return out
 
 
@@ -479,8 +608,16 @@ def _with_direct(pkg: Package, targets: list[Target]) -> str:
     return f"{pkg.name} (via {first}{extra})"
 
 
-def _and(names: list[str]) -> str:
-    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+def _and(names: list[str], word: str = "and") -> str:
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} {word} {names[-1]}"
+
+
+def verdict(label: str, blockers: list[str]) -> str:
+    """What behind_missing() made sure of, for a target with something in not_counted."""
+    return (
+        f"every install on {label} that needs these packages already needed {_and(blockers, 'or')}, which has no "
+        "wheel or sdist there in either lockfile, so it couldn't be installed there before this change either"
+    )
 
 
 def _behind_text(names: list[str], label: str) -> str:
@@ -589,19 +726,13 @@ def compare(
     for t in targets:
         if t in used:
             label, names = t.label(multi_py), list(used[t])
-            reason = (
-                f"{_and(names)} had no wheel or sdist on {label} in both lockfiles, so the lock couldn't be "
-                f"installed there before this change either"
-            )
-            report.blocked_targets.append({"target": label, "blockers": names, "reason": reason})
+            report.blocked_targets.append({"target": label, "blockers": names, "reason": verdict(label, names)})
     if report.not_counted:
         report.not_counted_lines.insert(
             0, "Not counted, behind a package that already had no wheel or sdist on the target:"
         )
         report.not_counted_lines += [
-            f"{entry['target']} couldn't be installed before this change either: {_and(entry['blockers'])} had no "
-            "wheel or sdist there in both lockfiles."
-            for entry in report.blocked_targets
+            f"{entry['reason'][0].upper()}{entry['reason'][1:]}." for entry in report.blocked_targets
         ]
     return report
 
@@ -994,6 +1125,7 @@ def _main(argv: list[str] | None, prog: str) -> int:
         sources = []
         rows: list[Row] = []
         pdm_skip: dict[Target, dict] = {}
+        installed: dict[Target, dict[int, Parent]] | None = None  # the NEW side's, from add_skipped
         if args.deps:
             if (index_variable := origin.index_env()) is not None:
                 raise SourceError(
@@ -1052,7 +1184,7 @@ def _main(argv: list[str] | None, prog: str) -> int:
                         # An omitted parent or pdm.toml may name an index, so don't assume PyPI provenance.
                         source.pypi_only = False
                     packages = merge(results, targets)
-                    add_skipped(packages, source, targets)
+                    installed = add_skipped(packages, source, targets)
                     sides.append(packages)
                     sources.append(source)
     except Exception as e:  # unknown targets, unreadable or malformed lockfiles, a REF:PATH git can't read
@@ -1068,7 +1200,7 @@ def _main(argv: list[str] | None, prog: str) -> int:
         sides[1],
         targets,
         {**pdm_skip, **not_covered(sources, targets)},
-        behind_missing(sides[0], sides[1], sources[1], targets),
+        behind_missing(sides[0], sides[1], sources[0], sources[1], targets, installed),
     )
     fixes = None
     if args.fix:

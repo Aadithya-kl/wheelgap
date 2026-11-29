@@ -75,7 +75,9 @@ the command line. `list_targets` and `suggest_targets` contact nothing. Like whe
 - `diff_lockfiles`: takes an `old` and a `new` lockfile (plus `python` and
   `targets` and optional platform version floors) and answers as
   `wheelgap diff OLD NEW --json` does, with `ok`
-  added: the packages that got worse on a target and the new ones with gaps. An
+  added: the packages that got worse on a target and the new ones with gaps, with
+  `not_counted` and `blocked_targets` for the gaps behind a package that was
+  already missing there ([diff](diff.md#behind-missing)), which `ok` ignores. An
   agent that bumps dependencies can save the old lockfile under its own name
   (`mkdir -p /tmp/old && git show HEAD:uv.lock > /tmp/old/uv.lock`) and ask
   whether the upgrade lost a wheel. Pass any floors that differ from the

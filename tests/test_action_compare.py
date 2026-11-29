@@ -763,10 +763,15 @@ def test_gaps_behind_an_already_missing_package_are_listed_but_pass(fake_pypi, t
     text = md.read_text(encoding="utf-8")
     assert "Nothing got worse.</p>" in text and "<table>" not in text
     assert (
-        "<p>Not counted on <code>musl-x86&#95;64</code>: 16 packages with gaps behind <code>torch</code>, which "
-        "already had no wheel or sdist there in both lockfiles, so the lock couldn't be installed there before this "
-        "change either.</p>"
+        "<p>Not counted on <code>musl-x86&#95;64</code>: 16 packages with gaps behind <code>torch</code>. Every "
+        "install there that needs them already needed <code>torch</code>, which has no wheel or sdist there in either "
+        "lockfile, so it couldn't be installed before this change either.</p>"
     ) in text
+    assert "<details><summary>The 16 packages</summary><p><code>cuda-bindings</code>, " in text
+    # The comment that reported a gap earlier isn't marked resolved when the only gaps left are not counted.
+    body = tmp_path / "comment.md"
+    assert ac.main([*argv, "--base", "main", "--markdown", str(md), "--comment-markdown", str(body)]) == 0
+    assert "Resolved" not in body.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(
