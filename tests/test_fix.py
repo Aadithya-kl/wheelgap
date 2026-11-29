@@ -1870,16 +1870,33 @@ def test_fix_names_the_workspace_member_whose_pin_holds_a_uv_lock_back(
 
 
 def test_fix_says_what_to_relax_when_it_cant_tell_where(capsys, fake_pypi, gap_wheels, tmp_path, monkeypatch):
-    # The lock records asyncpg==0.29.0, but no pyproject.toml writes it (a uv.toml's constraint, a stale lock): no
-    # edit is named, and uv lock gets --upgrade-package, which moves it once the requirement is relaxed.
+    # The lock records asyncpg==0.29.0, but no pyproject.toml writes it (dependencies read from a requirements file,
+    # a stale lock): no edit is named. uv lock gets --upgrade-package, which moves it once the requirement is
+    # relaxed, and --refresh-package for the project, whose built metadata uv would otherwise reuse.
     args = asyncpg_project(tmp_path, monkeypatch, requirement="asyncpg")
     _, out, _ = run(capsys, *args)
     assert (
         "Relax asyncpg==0.29.0 where the project requires it, so it allows asyncpg==0.30.0; then, in "
-        f"{tmp_path}, run uv lock --upgrade-package asyncpg, then uv sync: "
+        f"{tmp_path}, run uv lock --upgrade-package asyncpg --refresh-package app, then uv sync: "
     ) in out
     assert "change asyncpg" not in out
     assert gap_wheels_json(capsys, *args)[1]["packages"][0]["fix"]["linux-aarch64"]["edits"] is None
+
+
+def test_fix_counts_a_pin_whose_marker_it_cant_decide_as_holding_it_back(
+    capsys, fake_pypi, gap_wheels, tmp_path, monkeypatch
+):
+    # #862 re-review: asyncpg==0.29.0; platform_release >= '0' got uv lock --upgrade-package asyncpg, which can't move
+    # past the pin, and the pin wasn't named. A marker wheelgap can't decide may hold: the edit comes first.
+    written = "asyncpg==0.29.0; platform_release >= '0'"
+    metadata = '{ name = "asyncpg", specifier = "==0.29.0", marker = "platform_release >= \'0\'" }'
+    args = asyncpg_project(tmp_path, monkeypatch, written, metadata=metadata)
+    _, out, _ = run(capsys, *args)
+    new = "asyncpg>=0.30.0; platform_release >= '0'"
+    assert (
+        f"In {tmp_path / 'pyproject.toml'}, change {written} to {new}; then, in {tmp_path}, run uv lock, then " in out
+    )
+    assert "--upgrade-package" not in out
 
 
 def test_fix_says_to_edit_a_scripts_pin_before_locking_it(capsys, fake_pypi, gap_wheels, tmp_path, monkeypatch):
@@ -1931,7 +1948,12 @@ def test_fix_says_nothing_about_a_constraint_it_doesnt_read():
         ("pylock", "pylock.toml", "Upgrade to x==2 with the tool that made pylock.toml, then lock again."),
         ("pipfile", "Pipfile.lock", "Upgrade to x==2 with the tool that made Pipfile.lock, then lock again."),
         ("conda-env", "environment.yml", "In environment.yml's pip: list, change the pins to x==2."),
-        ("script", "example.py", "In example.py's # /// script block, change the requirements to x==2."),
+        (
+            "script",
+            "example.py",
+            "In example.py's # /// script block, change the requirements to x==2; with no lock beside it, "
+            "uv run example.py resolves the block again when it changes.",
+        ),
         ("pyproject", "pyproject.toml", "In pyproject.toml, change the requirements so they allow x==2."),
         (None, "x==1", "Use x==2 instead."),
     ],

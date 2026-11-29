@@ -584,26 +584,37 @@ def cutoff_text(cell: Cell, code: Callable[[str], str]) -> str:
     return f"needs uv's {code(setting)} moved past {past}"
 
 
+def _uv_entries(source: Source, key: str) -> list[tuple[str | None, dict]] | None:
+    """A uv.lock's entries for `key` in its own projects' (editable or virtual) dependencies and dependency groups,
+    each with that project's name, and in its [manifest] constraints (no name); None when an override replaces them
+    (uv then ignores them)."""
+    manifest = source.uv_manifest if isinstance(source.uv_manifest, dict) else {}
+    if any(isinstance(o, dict) and _key(o) == key for o in manifest.get("overrides", [])):
+        return None
+    entries: list[tuple[str | None, dict]] = []
+    for p in source.uv_packages or []:
+        src, meta, name = p.get("source"), p.get("metadata"), p.get("name")
+        if not (isinstance(src, dict) and ("editable" in src or "virtual" in src) and isinstance(meta, dict)):
+            continue
+        owner = name if isinstance(name, str) else None
+        entries += [(owner, d) for d in meta.get("requires-dist", []) if isinstance(d, dict)]
+        groups = meta.get("requires-dev", {})
+        for group in groups.values() if isinstance(groups, dict) else []:
+            entries += [(owner, d) for d in group if isinstance(d, dict)] if isinstance(group, list) else []
+    entries += [(None, c) for c in manifest.get("constraints", []) if isinstance(c, dict)]
+    return [(owner, e) for owner, e in entries if _key(e) == key]
+
+
 def _uv_specifiers(source: Source, key: str, target: Target) -> list[str] | None:
     """The specifiers a uv.lock's own projects (workspace members: editable or virtual) write for `key` in their
     dependencies and dependency groups, plus the lock's [manifest] constraints, that apply on `target` by their
     markers (#823); None when there are none to go by, when a marker can't be decided there, or when an override
     replaces them (uv then ignores them). An `extra == ...` marker counts as holding: uv locks every extra."""
-    manifest = source.uv_manifest if isinstance(source.uv_manifest, dict) else {}
-    if any(isinstance(o, dict) and _key(o) == key for o in manifest.get("overrides", [])):
+    listed = _uv_entries(source, key)
+    if listed is None:
         return None
-    entries: list[dict] = []
-    for p in source.uv_packages or []:
-        src, meta = p.get("source"), p.get("metadata")
-        if not (isinstance(src, dict) and ("editable" in src or "virtual" in src) and isinstance(meta, dict)):
-            continue
-        entries += [d for d in meta.get("requires-dist", []) if isinstance(d, dict)]
-        groups = meta.get("requires-dev", {})
-        for group in groups.values() if isinstance(groups, dict) else []:
-            entries += [d for d in group if isinstance(d, dict)] if isinstance(group, list) else []
-    entries += [c for c in manifest.get("constraints", []) if isinstance(c, dict)]
     found = []
-    for e in (e for e in entries if _key(e) == key):
+    for e in (e for _, e in listed):
         marker = e.get("marker")
         if marker is not None and not isinstance(marker, str):
             return None
@@ -924,9 +935,10 @@ def _specs(requirements: Collection[str]) -> list[str]:
     return sorted(set(out))
 
 
-def _left_out(written: list[str], key: str, target: Target, version: Version) -> list[str] | None:
-    """The requirements among `written` (as a file writes them) for the package `key` whose marker holds on the
-    target and whose specifier leaves `version` out; None when a marker can't be decided there."""
+def _left_out(written: list[str], key: str, target: Target, version: Version) -> list[str]:
+    """The requirements among `written` (as a file writes them) for the package `key` whose specifier leaves `version`
+    out and whose marker holds on the target, or can't be decided there (platform_release >= '0'): one that may hold
+    may hold the release back, and leaving it out would send uv lock --upgrade-package against it."""
     out = []
     for text in written:
         try:
@@ -941,9 +953,7 @@ def _left_out(written: list[str], key: str, target: Target, version: Version) ->
             if marker is None
             else marker_value(marker, target, extras=frozenset(_EXTRA_RE.findall(marker)) or None)
         )
-        if holds is None:
-            return None
-        if holds and req.specifier and not req.specifier.contains(version, prereleases=True):
+        if holds is not False and req.specifier and not req.specifier.contains(version, prereleases=True):
             out.append(text)
     return out
 
@@ -978,10 +988,10 @@ def lock_requirements(cell: Cell) -> list[str]:
     if source.kind != "uv" or cell.version is None:
         return []
     if source.uv_script is None:
-        own = _blocking(cell)
-        return list(own.requirements) if own is not None else []
-    manifest = source.uv_manifest if isinstance(source.uv_manifest, dict) else {}
-    entries = [e for e in manifest.get("requirements", []) if isinstance(e, dict) and _key(e) == pkg.key]
+        entries = [e for _, e in _uv_entries(source, pkg.key) or []]
+    else:
+        manifest = source.uv_manifest if isinstance(source.uv_manifest, dict) else {}
+        entries = [e for e in manifest.get("requirements", []) if isinstance(e, dict) and _key(e) == pkg.key]
     texts = []
     for e in entries:
         spec, marker = e.get("specifier", ""), e.get("marker")
@@ -991,14 +1001,31 @@ def lock_requirements(cell: Cell) -> list[str]:
         found = _left_out(texts, pkg.key, cell.target, Version(cell.version))
     except InvalidVersion:
         return []
-    return [t.split(";", 1)[0] for t in found] if found is not None else texts
+    return list(dict.fromkeys(t.split(";", 1)[0] for t in found))
+
+
+def _holders(cell: Cell) -> list[str]:
+    """The uv.lock's own projects (workspace members, editable path packages) whose recorded requirement leaves the
+    cell's release out: their metadata is what `uv lock --refresh-package NAME` reads again."""
+    pkg, out = cell.row.package, []
+    try:
+        version = Version(cell.version or "")
+    except InvalidVersion:
+        return []
+    for owner, e in _uv_entries(cell.source, pkg.key) or []:
+        spec, marker = e.get("specifier", ""), e.get("marker")
+        if owner and isinstance(spec, str) and spec and (marker is None or isinstance(marker, str)):
+            if _left_out([f"{pkg.name}{spec}" + (f"; {marker}" if marker else "")], pkg.key, cell.target, version):
+                out.append(owner)
+    return list(dict.fromkeys(out))
 
 
 def edits(cell: Cell) -> tuple[Edit, ...] | None:
     """For an upgrade cell of a uv.lock: the edits that let the release in, each requirement quoted from the file that
     writes it (a workspace member's own pyproject.toml, a script's `# /// script` block). () when nothing the project
     writes holds it back; None when something does but wheelgap can't tell exactly what or where (the file can't be
-    read, a marker can't be decided, or the files don't say what the lock recorded): then no edit is directed."""
+    read, or the files don't say what the lock recorded): then no edit is directed. A requirement whose marker
+    can't be decided on the target counts as holding it back."""
     source, pkg = cell.source, cell.row.package
     recorded = lock_requirements(cell)
     if not recorded or cell.version is None:
@@ -1014,8 +1041,6 @@ def edits(cell: Cell) -> tuple[Edit, ...] | None:
         except (OSError, SourceError):
             return None
         written = _left_out(_strings(block.get("dependencies")), pkg.key, cell.target, version)
-        if written is None:
-            return None
         found = [(source.uv_script, w) for w in written]
     else:
         if source.path is None:
@@ -1035,8 +1060,6 @@ def edits(cell: Cell) -> tuple[Edit, ...] | None:
             except (OSError, UnicodeError, tomllib.TOMLDecodeError):
                 return None
             written = _left_out(_written(data, root=rel == "pyproject.toml"), pkg.key, cell.target, version)
-            if written is None:
-                return None
             shown = rel if folder == "." else str(Path(folder) / rel)
             found += [(shown, w) for w in written]
     # What the files write must be what the lock recorded: else the lock is stale, or a setting wheelgap doesn't read
@@ -1133,6 +1156,9 @@ def _how(source: Source, cells: list[Cell], code: Callable[[str], str] = _plain)
                 )
             steps = steps[:1] + [step[0].lower() + step[1:] for step in steps[1:]]  # one sentence
             options = "".join(f" --upgrade-package {n}" for n in dict.fromkeys(upgrade))
+            # A project whose dependencies uv builds (dynamic, from a requirements file) keeps its cached metadata:
+            # after the relax, uv lock reads it again only for --refresh-package.
+            options += "".join(f" --refresh-package {n}" for n in dict.fromkeys(n for c in held for n in _holders(c)))
             if source.uv_script is not None:
                 return [f"{'; '.join(steps)}; then run {code(f'uv lock --script {source.uv_script}{options}')}{check}"]
             folder = str(source.uv_pyproject.parent) if source.uv_pyproject is not None else "."
@@ -1200,7 +1226,11 @@ def _how(source: Source, cells: list[Cell], code: Callable[[str], str] = _plain)
     if kind == "conda-env":
         return [f"In {label}'s {code('pip:')} list, change the pins to {', '.join(map(code, pins))}."]
     if kind == "script":
-        return [f"In {label}'s {code('# /// script')} block, change the requirements to {', '.join(map(code, pins))}."]
+        # Without a lock, uv resolves the block again whenever it changes: nothing to run besides the script itself.
+        return [
+            f"In {label}'s {code('# /// script')} block, change the requirements to {', '.join(map(code, pins))}; "
+            f"with no lock beside it, {code(f'uv run {label}')} resolves the block again when it changes."
+        ]
     if kind is None:  # package names on the command line
         return [f"Use {', '.join(map(code, pins))} instead."]
     if kind == "pyproject":
