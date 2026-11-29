@@ -3,7 +3,8 @@
 # (through env only: never interpolated into the script).
 set +e -f  # no globbing when args are split below
 token=$WHEELGAP_TOKEN
-unset WHEELGAP_TOKEN  # only gh gets the token, not wheelgap or Python
+fetch_token=$WHEELGAP_FETCH_TOKEN
+unset WHEELGAP_TOKEN WHEELGAP_FETCH_TOKEN  # only gh and git get the token, not wheelgap or Python
 # fail's messages are fixed text: they never quote args, refs or anything else a pull request could set.
 fail() { echo "::error::wheelgap: $1"; exit 2; }
 [ -z "$WHEELGAP_DIST" ] || fail "dist can't be combined with compare-to; they run different checks"
@@ -126,6 +127,19 @@ refuse() {
   publish 2
 }
 
+# The token goes only to git, for this one fetch: in its environment (not its command line or a file), and only to
+# the https:// host in GITHUB_SERVER_URL, from which the repository is fetched by its URL rather than the checkout's
+# remote. It's actions/checkout's own way of fetching with it.
+fetch_with_token() {
+  [ -n "$fetch_token" ] && [[ "${GITHUB_REPOSITORY:-}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] \
+    && [[ "${GITHUB_SERVER_URL:-https://github.com}" =~ ^https://([A-Za-z0-9.-]+(:[0-9]+)?)/?$ ]] || return 1
+  host=${BASH_REMATCH[1]}
+  basic=$(printf 'x-access-token:%s' "$fetch_token" | base64 | tr -d '\n')
+  GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://$host/.extraheader" \
+    GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $basic" \
+    git fetch --quiet --no-tags --depth=1 "https://$host/$GITHUB_REPOSITORY" "$1" 2>/dev/null
+}
+
 if [ "$WHEELGAP_COMPARE_TO" = base ]; then
   base=(--base-branch)
   # Not pull_request_target, which checks out the base branch: the comparison would be with itself.
@@ -141,8 +155,9 @@ if [ "$WHEELGAP_COMPARE_TO" = base ]; then
   ref=${parents[0]}
   base=(--base "${ref:0:7}" --base-branch)
   if ! git cat-file -e "$ref^{commit}" 2>/dev/null; then
-    # A shallow checkout (actions/checkout's default) doesn't have it.
-    git fetch --quiet --no-tags --depth=1 origin "$ref" 2>/dev/null \
+    # A shallow checkout (actions/checkout's default) doesn't have it. The checkout's own credentials fetch it, or
+    # none in a public repository; with persist-credentials: false, a private one's fetch needs github-token.
+    GIT_TERMINAL_PROMPT=0 git fetch --quiet --no-tags --depth=1 origin "$ref" 2>/dev/null || fetch_with_token "$ref" \
       || refuse "couldn't fetch the base commit; check out with fetch-depth: 0"
   fi
 else

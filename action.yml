@@ -40,7 +40,9 @@ inputs:
     required: false
     default: "true"
   github-token:
-    description: The token for the pull request comment.
+    description: >
+      The token for the pull request comment, and with compare-to: base, for fetching the base commit when the
+      checkout is shallow and kept no credentials (persist-credentials: false).
     required: false
     default: ${{ github.token }}
   comment-author:
@@ -95,6 +97,8 @@ runs:
         WHEELGAP_COMMENT: ${{ inputs.comment }}
         WHEELGAP_FIX: ${{ inputs.fix }}
         WHEELGAP_TOKEN: ${{ inputs.comment == 'true' && inputs.github-token || '' }}
+        # For fetching the base commit of a shallow checkout without credentials (persist-credentials: false).
+        WHEELGAP_FETCH_TOKEN: ${{ inputs.compare-to == 'base' && inputs.github-token || '' }}
         WHEELGAP_COMMENT_AUTHOR: ${{ inputs.comment-author }}
         # From the event, through env only: never interpolated into the script.
         WHEELGAP_EVENT: ${{ github.event_name }}

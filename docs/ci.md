@@ -67,10 +67,16 @@ jobs:
   with `-r` or `-c` exits 2 too, because only the lockfile itself (and the `pyproject.toml` beside it) is read from git.
 - `compare-to: base` needs a `pull_request` event and the commit `actions/checkout` checks out for it by default: the
   merge of the pull request into its base branch. It compares with that merge commit's first parent, the base branch the
-  pull request is merged onto, and fetches it if the checkout is shallow (the default; in a private repository with
-  `persist-credentials: false`, check out with `fetch-depth: 0` instead). Any other event, or a checkout of anything but
+  pull request is merged onto, and fetches it if the checkout is shallow (the default). **After 0.14.0**, when the
+  checkout kept no credentials (`persist-credentials: false`) and the repository is private, that fetch uses
+  `github-token`, sent only to git for that one fetch; with 0.14.0 itself, check out with `fetch-depth: 0` there. Any
+  other event, or a checkout of anything but
   that merge commit (`GITHUB_SHA`), such as the pull request's head commit, exits 2; then give a git ref instead, such
   as `compare-to: origin/main` (fetch it first), or the merge base of the two.
+- **After 0.14.0**, each package that got worse or is new with a gap also gets an error
+  [annotation](#annotations) on its line of the lockfile, naming it, its version and the targets, and the log shows
+  the same. Names that aren't plain package text are left out of the annotation ("A package"), as the pull request
+  sets them.
 - The report goes to the job summary: a table of each package and target that got worse (`armlib 1.4.0 → 1.5.0`,
   `musl-aarch64`, `✓ → ● source`) and each new package's gaps. **After 0.14.0**, each row also says how to fix it
   ([below](#pr-gate)). The action's `report` output is the path of the same
