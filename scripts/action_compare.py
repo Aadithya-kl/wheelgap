@@ -19,6 +19,9 @@ doesn't import wheelgap.
   listed after the counts with the reason, and never count as worse. A Python only the new lockfile leaves out is one
   the change dropped: its paragraph leads with "This change drops Python X.Y support", and the log gets a
   `::warning::` line naming only that version (checked to be one, never other text from the report).
+  Gaps `wheelgap diff` didn't count (its `not_counted`, #808: every path to them runs through a package that already
+  had no wheel or sdist on that target, its `blocked_targets`) get one paragraph per target after that, and never
+  count as worse either.
 - `pick` prints the id of this lockfile's comment from `gh api --paginate` output: the first one by `--login`
   (the token's own identity) whose body starts with the marker. Anyone else's comment is never edited.
 - `log` copies wheelgap's stderr to stdout with anything the Actions runner would run as a workflow command
@@ -238,6 +241,19 @@ def _valid(data: object) -> bool:
             return False
     if not isinstance(data.get("unchecked", []), list) or not isinstance(data.get("not_compared", []), list):
         return False
+    if not isinstance(data.get("not_counted", []), list) or not isinstance(data.get("blocked_targets", []), list):
+        return False
+    if not all(isinstance(e, dict) and isinstance(e.get("targets"), dict) for e in data.get("not_counted", [])):
+        return False
+    if not all(
+        isinstance(e, dict)
+        and isinstance(e.get("target"), str)
+        and isinstance(e.get("blockers"), list)
+        and e["blockers"]
+        and all(isinstance(name, str) for name in e["blockers"])
+        for e in data.get("blocked_targets", [])
+    ):
+        return False
     return all(
         isinstance(entry, dict)
         and isinstance(entry.get("target"), str)
@@ -296,6 +312,24 @@ def not_compared_lines(data: dict) -> list[str]:
     return out
 
 
+def not_counted_lines(data: dict) -> list[str]:
+    """Per target, the gaps `wheelgap diff` showed but didn't count: behind a package that already had no wheel or
+    sdist there (`blocked_targets`), so the lock couldn't be installed there before the change either."""
+    out = []
+    for entry in data.get("blocked_targets", []):
+        n = sum(entry["target"] in pkg["targets"] for pkg in data.get("not_counted", []))
+        names = [code(name) for name in entry["blockers"][:MAX_UNCHECKED]]
+        if len(entry["blockers"]) > MAX_UNCHECKED:
+            names.append(f"{len(entry['blockers']) - MAX_UNCHECKED} more")
+        behind = names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+        out.append(
+            f"<p>Not counted on {code(entry['target'])}: {n} package{'s' * (n != 1)} with gaps behind {behind}, "
+            "which already had no wheel or sdist there in both lockfiles, so the lock couldn't be installed there "
+            "before this change either.</p>"
+        )
+    return out
+
+
 def load(path: str, exit_code: int) -> tuple[dict | None, str]:
     """The diff's report when it and the exit code agree, else None and why not (escaped)."""
     diff = "<code>wheelgap diff</code>"
@@ -343,6 +377,8 @@ def report(
     header.append(f"<p>{resolved}{compared_with} {said}</p>")
     if skipped := not_compared_lines(data):
         header += ["", *skipped]
+    if excused := not_counted_lines(data):
+        header += ["", *excused]
     footer = [""]
     unchecked = data.get("unchecked", [])
     if unchecked:

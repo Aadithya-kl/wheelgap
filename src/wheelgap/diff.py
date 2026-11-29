@@ -28,6 +28,9 @@ How statuses rank, per target:
   isn't made for that Python (uv keeps only the wheels its range can use, and packages from another index can't be
   looked up again), so its gaps there aren't the change's, and nothing there counts as worse. The same goes for a
   Python a pdm.lock's [[metadata.targets]] leave out (pdm_not_covered).
+- On a uv.lock, a new gap (a new package's, or one a package didn't have) isn't counted on a target where every path
+  to it runs through a package that is `missing` there in both lockfiles: the lock couldn't be installed there before
+  the change either (behind_missing, #808). It's still shown, in its own section and `not_counted`.
 """
 
 from __future__ import annotations
@@ -41,6 +44,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -115,6 +119,8 @@ class Package:
     skips: dict[Target, str] = field(default_factory=dict)
     # Per target, the direct dependencies that bring the package in (from the entries with the winning status).
     direct: dict[Target, tuple[str, ...]] = field(default_factory=dict)
+    # The targets where every entry of the package that is installed there is `missing` (no wheel and no sdist).
+    only_missing: set[Target] = field(default_factory=set)
 
     @property
     def version(self) -> str:
@@ -155,7 +161,13 @@ def merge(results: list[Result], targets: list[Target]) -> dict[str, Package]:
             )
             if roots:
                 direct[t] = tuple(roots)
-        merged[key] = Package(rs[0].name, versions, statuses, direct=direct)
+        only_missing = {
+            t
+            for t in targets
+            if statuses[t] is Status.MISSING
+            and all(r.statuses.get(t, Status.NOT_NEEDED) in (Status.MISSING, Status.NOT_NEEDED) for r in rs)
+        }
+        merged[key] = Package(rs[0].name, versions, statuses, direct=direct, only_missing=only_missing)
     return merged
 
 
@@ -198,6 +210,90 @@ def new_gap(pkg: Package, t: Target) -> bool:
     return pkg.statuses[t] in GAPS
 
 
+def blocker(was: Package | None, now: Package, t: Target) -> bool:
+    """A package that can't be installed on `t` at all, before the change and after it: every entry of it installed
+    there is `missing` (no wheel and no sdist) on both sides, and neither side skips it."""
+    return (
+        was is not None
+        and t in was.only_missing
+        and t in now.only_missing
+        and t not in was.skips
+        and t not in now.skips
+    )
+
+
+def _walk(
+    source: Source, by_name: dict[str, list[int]], installed: set[int], start: list[int], stop: frozenset[str]
+) -> set[int]:
+    """The entries reached from `start` along every edge of the lock (whatever its marker), to every installed entry of
+    the name it names, never entering a package named in `stop`."""
+    seen: set[int] = set()
+    queue = deque(i for i in start if source.packages[i].key not in stop)
+    while queue:
+        i = queue.popleft()
+        if i in seen:
+            continue
+        seen.add(i)
+        for name, *_ in (source.edges or {}).get(i, []):
+            for j in by_name.get(canonicalize_name(name), []):
+                if j in installed and j not in seen and source.packages[j].key not in stop:
+                    queue.append(j)
+    return seen
+
+
+def behind_missing(
+    before: dict[str, Package], after: dict[str, Package], source: Source, targets: list[Target]
+) -> dict[Target, dict[str, list[str]]]:
+    """Per target, the NEW side's packages every dependency path to which, from the project root, runs through a
+    blocker (see blocker()), each with the blockers it's behind. Such a target couldn't be installed before the change
+    either, and those packages can't change that, so compare() shows their gaps without counting them (#808).
+
+    The answer must never hide a gap a path around the blockers reaches, so it errs towards "not behind":
+    - only a uv.lock's graph is used, which records every dependency, extra and group of the project (and of each
+      workspace member) and the manifest's requirements, so no path to a package is missing from it. Without a graph
+      (a requirements file) nothing is behind anything, and every gap counts as before; so too for a Poetry 1.x lock,
+      whose project dependencies come from the pyproject.toml beside it, which may be missing or leave out what it
+      can't read, and then a direct dependency would look as if only a blocker needed it;
+    - the walk follows every edge of the lock whatever its marker, extra or group, to every entry of the name it
+      names, from every root and every manifest requirement or group: more paths than any install takes. It only
+      leaves out packages the check doesn't install on the target, which no real path goes through;
+    - a package is behind only when the walk reaches each of its installed entries, and reaches none of them once it
+      stops at the blockers. One the walk doesn't reach at all (the graph doesn't say why it's installed) counts."""
+    if source.edges is None or source.uv_packages is None:
+        return {}
+    by_name: dict[str, list[int]] = {}
+    for i, p in enumerate(source.packages):
+        by_name.setdefault(p.key, []).append(i)
+    out: dict[Target, dict[str, list[str]]] = {}
+    for t in targets:
+        blockers = [key for key, pkg in after.items() if blocker(before.get(key), pkg, t)]
+        if not blockers:
+            continue
+        installed = set(reachable(source, t))
+        starts = [
+            *source.roots,
+            *(j for name, *_ in source.root_edges for j in by_name.get(canonicalize_name(name), [])),
+        ]
+
+        everything = _walk(source, by_name, installed, starts, frozenset())
+        around = _walk(source, by_name, installed, starts, frozenset(blockers))
+        # What each blocker leads to before another blocker, to name the nearest blockers a package is behind (torch,
+        # not also the packages that need torch). The last blocker on any path through one reaches the package so.
+        below = {b: _walk(source, by_name, installed, by_name.get(b, []), frozenset(blockers) - {b}) for b in blockers}
+        found: dict[str, list[str]] = {}
+        for key in after:
+            if key in blockers:
+                continue
+            entries = [i for i in by_name.get(key, []) if i in installed]
+            if not entries or not all(i in everything for i in entries) or any(i in around for i in entries):
+                continue
+            if names := [after[b].name for b in blockers if any(i in below[b] for i in entries)]:
+                found[key] = names
+        if found:
+            out[t] = found
+    return out
+
+
 @dataclass
 class Report:
     """What compare() found, for the text report and --json."""
@@ -208,6 +304,12 @@ class Report:
     unchecked: list[str] = field(default_factory=list)
     # The targets left out of the comparison (see not_covered): each one's `target` label, `sides` and `reason`.
     not_compared: list[dict] = field(default_factory=list)
+    # The gaps behind_missing() excused (#808): shown, in their own section and `not_counted`, but never counted. Each
+    # entry is like one of `new` or `worse` (its `change` says which), with the blockers in each target's `behind`.
+    not_counted: list[dict] = field(default_factory=list)
+    not_counted_lines: list[str] = field(default_factory=list)
+    # Per target with something in not_counted: its `target` label, the `blockers` and a `reason`.
+    blocked_targets: list[dict] = field(default_factory=list)
 
 
 SIDES = ("old", "new")
@@ -377,20 +479,63 @@ def _with_direct(pkg: Package, targets: list[Target]) -> str:
     return f"{pkg.name} (via {first}{extra})"
 
 
+def _and(names: list[str]) -> str:
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def _behind_text(names: list[str], label: str) -> str:
+    return f"behind {_and(names)}, which already had no wheel or sdist on {label}"
+
+
 def compare(
-    before: dict[str, Package], after: dict[str, Package], targets: list[Target], skip: dict[Target, dict] | None = None
+    before: dict[str, Package],
+    after: dict[str, Package],
+    targets: list[Target],
+    skip: dict[Target, dict] | None = None,
+    behind: dict[Target, dict[str, list[str]]] | None = None,
 ) -> Report:
     """Packages that got worse and new packages with gaps, with the names that couldn't be checked at the
     same version on either side. The targets in `skip` (see not_covered) aren't compared; they're listed in
-    `not_compared` instead. Labels are the same as for every target, compared or not."""
+    `not_compared` instead. Labels are the same as for every target, compared or not.
+
+    `behind` (behind_missing's answer): on a target where it lists a package, a new package's gap, or a gap an
+    existing package didn't have before, is in `not_counted` instead of `new` or `worse` (#808). Any other change
+    behind a blocker still counts (`source` → `missing`, say), as does every gap on another target."""
     multi_py = len({t.python for t in targets}) > 1
     report = Report()
     skip = skip or {}
+    behind = behind or {}
     report.not_compared = [{"target": t.label(multi_py), **skip[t]} for t in targets if t in skip]
     targets = [t for t in targets if t not in skip]
+    used: dict[Target, dict[str, None]] = {}
+
+    def excuse(pkg: Package, key: str, ts: list[Target], entry: dict, sides: dict[Target, dict]) -> None:
+        names = {t: behind[t][key] for t in ts}
+        for t in ts:
+            used.setdefault(t, {}).update(dict.fromkeys(names[t]))
+        entry["targets"] = {t.label(multi_py): sides[t] | {"behind": names[t]} for t in ts}
+        if direct := _direct(pkg, ts, multi_py):
+            entry["direct"] = direct
+        report.not_counted.append(entry)
+
     for key, pkg in after.items():
         if key not in before:
-            gaps = [t for t in targets if new_gap(pkg, t)]
+            all_gaps = [t for t in targets if new_gap(pkg, t)]
+            excused = [t for t in all_gaps if key in behind.get(t, {})]
+            gaps = [t for t in all_gaps if t not in excused]
+            if excused:
+                report.not_counted_lines.append(f"{_with_direct(pkg, excused)} {pkg.version} (new)")
+                report.not_counted_lines += [
+                    f"  {t.label(multi_py)}: {pkg.cell(t)}, {_behind_text(behind[t][key], t.label(multi_py))}"
+                    for t in excused
+                ]
+                excuse(
+                    pkg,
+                    key,
+                    excused,
+                    {"name": pkg.name, "change": "new", "versions": pkg.versions},
+                    {t: _side(pkg, t) for t in excused},
+                )
             if gaps:
                 report.lines.append(f"{_with_direct(pkg, gaps)} {pkg.version} (new)")
                 report.lines += [f"  {t.label(multi_py)}: {pkg.cell(t)}" for t in gaps]
@@ -404,7 +549,25 @@ def compare(
                 report.new.append(added)
             continue
         was = before[key]
-        changed = [t for t in targets if worse_on(was, pkg, t)]
+        all_changed = [t for t in targets if worse_on(was, pkg, t)]
+        # Only a gap the package didn't have before is excused: `source` → `missing` behind a blocker still counts.
+        excused = [t for t in all_changed if key in behind.get(t, {}) and not new_gap(was, t) and new_gap(pkg, t)]
+        changed = [t for t in all_changed if t not in excused]
+        if excused:
+            version = pkg.version if pkg.version == was.version else f"{was.version} → {pkg.version}"
+            report.not_counted_lines.append(f"{_with_direct(pkg, excused)} {version}")
+            report.not_counted_lines += [
+                f"  {t.label(multi_py)}: {was.cell(t)} → {pkg.cell(t)}, "
+                f"{_behind_text(behind[t][key], t.label(multi_py))}"
+                for t in excused
+            ]
+            excuse(
+                pkg,
+                key,
+                excused,
+                {"name": pkg.name, "change": "worse", "old_versions": was.versions, "new_versions": pkg.versions},
+                {t: _side(was, t, "old_") | _side(pkg, t, "new_") for t in excused},
+            )
         if any(
             was.statuses[t] is Status.UNKNOWN and pkg.statuses[t] is Status.UNKNOWN and t not in changed
             for t in targets
@@ -423,6 +586,23 @@ def compare(
             if direct := _direct(pkg, changed, multi_py):
                 worsened["direct"] = direct
             report.worse.append(worsened)
+    for t in targets:
+        if t in used:
+            label, names = t.label(multi_py), list(used[t])
+            reason = (
+                f"{_and(names)} had no wheel or sdist on {label} in both lockfiles, so the lock couldn't be "
+                f"installed there before this change either"
+            )
+            report.blocked_targets.append({"target": label, "blockers": names, "reason": reason})
+    if report.not_counted:
+        report.not_counted_lines.insert(
+            0, "Not counted, behind a package that already had no wheel or sdist on the target:"
+        )
+        report.not_counted_lines += [
+            f"{entry['target']} couldn't be installed before this change either: {_and(entry['blockers'])} had no "
+            "wheel or sdist there in both lockfiles."
+            for entry in report.blocked_targets
+        ]
     return report
 
 
@@ -439,6 +619,8 @@ def json_report(report: Report, targets: list[Target], fixes: Fixes | None = Non
         "new": report.new,
         "unchecked": report.unchecked,
         "not_compared": report.not_compared,
+        "not_counted": report.not_counted,
+        "blocked_targets": report.blocked_targets,
         "summary": {"worse": len(report.worse), "new": len(report.new)},
     }
     if fixes is not None:
@@ -881,7 +1063,13 @@ def _main(argv: list[str] | None, prog: str) -> int:
             print(json.dumps({"error": {"message": str(e), "type": type(e).__name__}}))
         return 2
 
-    report = compare(sides[0], sides[1], targets, {**pdm_skip, **not_covered(sources, targets)})
+    report = compare(
+        sides[0],
+        sides[1],
+        targets,
+        {**pdm_skip, **not_covered(sources, targets)},
+        behind_missing(sides[0], sides[1], sources[1], targets),
+    )
     fixes = None
     if args.fix:
         try:
@@ -900,7 +1088,7 @@ def _main(argv: list[str] | None, prog: str) -> int:
                 pass  # An optional lookup must not change the comparison's report or exit code.
         print(json_report(report, targets, fixes))
     else:
-        for line in report.lines:
+        for line in report.lines + report.not_counted_lines:
             print(line)
         left_out = len(report.not_compared)
         print(summary(len(report.worse), len(report.new), left_out < len(targets), partial=left_out > 0))

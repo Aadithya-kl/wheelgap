@@ -97,6 +97,39 @@ or `(via mcp +1)` when more than one does. The Action's PR comment shows the sam
 A requirements-file path with no name (`./pkg`, or `-e ./pkg` without `#egg=`) is matched by its path, so it shows up
 as a new package rather than as the one it replaced.
 
+### Behind a package that was already missing {#behind-missing}
+
+**After 0.14.0**, on a `uv.lock`, a gap doesn't count when the target couldn't be installed before the change either
+and the gap is only reachable through what already broke it. A package is a *blocker* on a target when it's `missing`
+there (no wheel and no sdist, so nothing installs it) in both lockfiles. A new package with a gap, or a package that
+newly has a gap, doesn't count on that target when every dependency path to it from the project, in the new
+lockfile, runs through a blocker. A torch bump that swaps the `nvidia-*-cu12` packages for CUDA 13 ones, where neither
+torch has a musl wheel, doesn't fail on `musl-x86_64`:
+
+```text
+Not counted, behind a package that already had no wheel or sdist on the target:
+nvidia-cublas (via torch) 13.1.1.3 (new)
+  musl-x86_64: ✗ missing, behind torch, which already had no wheel or sdist on musl-x86_64
+musl-x86_64 couldn't be installed before this change either: torch had no wheel or sdist there in both lockfiles.
+Nothing got worse.
+```
+
+The rule only ever stops a gap from counting when it can show the gap is behind a blocker:
+
+- The blocker must be missing on both sides. If the change gives torch a wheel there, what it now needs counts as
+  usual, and if the change makes torch missing, torch itself is worse.
+- One path around the blockers is enough to count it: a package the project (or a workspace member, an extra or a
+  dependency group) also needs directly counts, and so does one that any other route reaches. Every edge of the lock
+  is followed for this, whatever its marker.
+- Only a gap the package didn't have before is excused: `source` → `missing` behind a blocker is still worse.
+- Without a full dependency graph, every gap counts as before: requirements files, `--deps`, and Poetry 1.x locks
+  (whose project dependencies come from the `pyproject.toml` beside them, which could leave one out).
+
+These gaps are still shown, after the ones that count, with the target's own verdict; `--json` lists them in
+`not_counted` and the targets in `blocked_targets`. They never make the exit code 1. Nor do they later: when a change
+gives the blocker a wheel, the packages behind it that were already in the lock aren't new, so their gaps don't count
+then either. To see every gap the lock has on a target, check it with `wheelgap uv.lock`.
+
 ## Fixes {#fix}
 
 **After 0.14.0**, `--fix` adds each listed gap's way out: what [`wheelgap NEW --fix`](cli.md#fix) says for that
@@ -139,6 +172,12 @@ it at that ref, if any), so its format is detected and read as usual. `PATH` is 
 - `not_compared` (**after 0.14.0**): the targets left out because either lockfile's `requires-python` (or a
   `pdm.lock`'s targets) leaves out their Python ([above](#what-counts-as-worse)), each with its `target` label, its `python`, the `sides` that leave
   it out (`old`, `new` or both; `["new"]` alone means the change dropped that Python) and a `reason`;
+- `not_counted` (**after 0.14.0**): the gaps that don't count because every path to them runs through a package
+  that was already missing on that target ([above](#behind-missing)). Each entry is shaped like one in `new` or
+  `worse`, with `change` saying which (`"new"` or `"worse"`), and a `behind` list on each target naming the nearest
+  blockers on the way to it;
+- `blocked_targets` (**after 0.14.0**): each target with something in `not_counted`, with its `target` label, its
+  `blockers` and a `reason`;
 - `summary`: the `worse` and `new` counts;
 - `fix` (on each target of `worse` and `new`, with `--fix`, **after 0.14.0**): that gap's way out, as `fix` in the
   main command's [`--json`](output.md#json) has it (`kind` `upgrade`, `gap_wheel` or `none`); absent for an `unknown`

@@ -152,7 +152,10 @@ On each run of a pull request:
   since the new version was never checked. **After 0.14.0**, a target whose Python the lockfile's `requires-python`
   leaves out on either side isn't compared: the job summary lists it under "Not compared" with the reason, and it
   never fails the step. When only the pull request's lockfile leaves it out, the pull request dropped that Python:
-  the summary leads with "This change drops Python 3.13 support" and the log gets a warning.
+  the summary leads with "This change drops Python 3.13 support" and the log gets a warning. A gap only reachable
+  through a package that already had no wheel or sdist on that target before the change
+  ([behind a missing package](diff.md#behind-missing)) doesn't fail it either: the summary says how many there are
+  per target and which package they're behind.
 - **It says how to fix each one.** `fix: true` (the default) runs `wheelgap diff --fix`, which works out each listed
   gap's way out exactly as [`wheelgap uv.lock --fix`](cli.md#fix) would for the pull request's lockfile: an upgrade to
   the nearest newer official release with the wheel first (with what to run, and whether your own requirement allows

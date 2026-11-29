@@ -747,6 +747,47 @@ def test_a_python_the_lock_leaves_out_is_a_note_not_a_failure(fake_pypi, capsys,
         ) in text
 
 
+def test_gaps_behind_an_already_missing_package_are_listed_but_pass(fake_pypi, tmp_path, capsys):
+    """#808: the renamed CUDA packages behind torch, which had no musl wheel or sdist before either, don't fail the
+    step; the report says how many there are and what they're behind."""
+    from test_diff import torch_lock, torch_pair
+
+    old, new = torch_pair(tmp_path, torch_lock(12), torch_lock(13))
+    code = diff_main([old, new, "-p", "3.13", "-t", "linux-x86_64", "-t", "musl-x86_64", "--json"])
+    assert code == 0
+    (tmp_path / "diff.json").write_text(capsys.readouterr().out, encoding="utf-8")
+    md = tmp_path / "report.md"
+    argv = ["report", "--diff-json", str(tmp_path / "diff.json"), "--exit-code", str(code), "--lockfile", "uv.lock"]
+    assert ac.main([*argv, "--base", "main", "--markdown", str(md)]) == 0
+    assert capsys.readouterr().out == "wheelgap: Nothing got worse. The job summary has the details.\n"
+    text = md.read_text(encoding="utf-8")
+    assert "Nothing got worse.</p>" in text and "<table>" not in text
+    assert (
+        "<p>Not counted on <code>musl-x86&#95;64</code>: 16 packages with gaps behind <code>torch</code>, which "
+        "already had no wheel or sdist there in both lockfiles, so the lock couldn't be installed there before this "
+        "change either.</p>"
+    ) in text
+
+
+@pytest.mark.parametrize(
+    ("not_counted", "blocked_targets"),
+    [
+        ("x", []),
+        ([{"name": "x"}], []),
+        ([], "x"),
+        ([], [{"target": "x"}]),
+        ([], [{"target": "x", "blockers": []}]),
+        ([], [{"target": "x", "blockers": [1]}]),
+    ],
+)
+def test_a_malformed_not_counted_is_never_a_pass(tmp_path, not_counted, blocked_targets):
+    data = diff_report()
+    data["not_counted"], data["blocked_targets"] = not_counted, blocked_targets
+    (tmp_path / "diff.json").write_text(json.dumps(data), encoding="utf-8")
+    argv = ["report", "--diff-json", str(tmp_path / "diff.json"), "--exit-code", "0", "--lockfile", "uv.lock"]
+    assert ac.main([*argv, "--base", "main", "--markdown", str(tmp_path / "r.md")]) == 2
+
+
 def test_every_target_left_out_says_nothing_was_compared(tmp_path, capsys):
     data = diff_report()
     data["targets"] = [{"label": "linux-x86_64", "python": "3.13", "platform": "linux-x86_64"}]
