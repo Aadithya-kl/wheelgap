@@ -247,7 +247,7 @@ html { scroll-padding-top: 0; }
   color: var(--wg-text);
 }
 /* Running text stops at a readable line length; tables, code and the cards keep the column's full width. */
-.md-typeset > p,
+.md-typeset > p:not(:has(img, picture, video)),
 .md-typeset > ul,
 .md-typeset > ol,
 .md-typeset > blockquote { max-width: var(--wg-measure); }

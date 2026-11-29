@@ -7,7 +7,7 @@
 
    Every rule is a class (wg-*) or a --wg-* custom property, so it sits on top of each site's own stylesheet
    without restyling its pages. The one exception is the base block after the tokens: a few element defaults
-   (link underlines, heading wrapping, table figures, focus rings), inside :where() so any site's own rule wins.
+   (link underlines, heading wrapping, table figures, focus rings), inside :where() so a site's own rules win.
    Sizes are in px, not rem: the docs theme sets a larger root font size.
    Light and dark follow prefers-color-scheme. A page's own toggle can force either: data-theme="light|dark" on
    <html> (the tracker home), or Material for MkDocs' data-md-color-scheme="default|slate" (the docs).
@@ -156,8 +156,9 @@
 }
 
 /* --------------------------------------------------------------------------
-   Base: element defaults every site shares. Zero specificity (:where), so a site's own rule always wins; these only
-   fill the gaps.
+   Base: element defaults every site shares, inside :where() so the elements add no specificity: (0,0,0), and
+   (0,1,0) for the focus ring (its :focus-visible counts). A site's own rule for the same thing wins; these only fill
+   the gaps.
    -------------------------------------------------------------------------- */
 
 /* No sideways jump when a fold opens and the page starts to scroll (classic scrollbars only). */

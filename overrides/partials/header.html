@@ -8,9 +8,10 @@
   parts in step with that file when Material is upgraded.
 -#}
 <script>
-  // Material's own script, at the end of the page, sets the light or dark palette when no palette has been saved
-  // yet (a first visit, or after main.html forgets an old one). Until then the page would paint light, so a visitor
-  // whose system is dark saw a white flash: follow the system from here instead, before the header paints.
+  // Material's palette script (partials/javascripts/palette.html, inline in this header) only applies a saved
+  // palette. With none saved yet (a first visit, or after main.html forgets an old one), Material's bundle at the
+  // end of the page sets it, and until then the page would paint light, so a visitor whose system is dark saw a
+  // white flash: follow the system from here instead, before the header paints.
   try {
     if (!__md_get("__palette") && matchMedia("(prefers-color-scheme: dark)").matches) {
       document.body.setAttribute("data-md-color-scheme", "slate");
