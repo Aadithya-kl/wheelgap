@@ -101,7 +101,7 @@ nav:
   # One entry in the sidebar: the section's title opens the overview (navigation.indexes), and the projects are a
   # nested section that starts collapsed, so the guides aren't buried under them.
   - Case studies:
-      - case-studies/index.md
+      - Overview: case-studies/index.md
       - The projects:
           - mitmproxy: case-studies/mitmproxy.md
           - FastAPI: case-studies/fastapi.md
