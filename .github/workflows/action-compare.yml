@@ -141,11 +141,10 @@ jobs:
             grep -qF "<td><code>pyyaml</code></td><td>(new) <code>6&#46;0&#46;3</code></td><td><code>$target</code></td><td>(new) → ● source</td><td>upgrade to <code>6&#46;0&#46;4</code>" "$COMMENT"
           done
           grep -qF '<p>How to fix:</p>' "$COMMENT"
-          # The fixture's pyproject pins pyyaml==6.0.3: the edit comes first, since uv lock --upgrade-package can't
-          # move past the pin, and each file and command is its own <code>.
-          grep -qF 'change <code>pyyaml&#61;&#61;6&#46;0&#46;3</code> to <code>pyyaml&#62;&#61;6&#46;0&#46;4</code>' "$COMMENT"
-          grep -qF 'run <code>uv lock</code>&#44; then <code>uv sync</code>' "$COMMENT"
-          if grep -qF 'upgrade-package' "$COMMENT"; then echo "::error::the pin blocks uv lock --upgrade-package"; exit 1; fi
+          # The lock records pyyaml==6.0.3 from the project, whose pyproject.toml isn't here: relaxing it comes first
+          # (no edit is named, as wheelgap can't see the file), and each command is its own <code>.
+          grep -qF 'Relax <code>pyyaml&#61;&#61;6&#46;0&#46;3</code> where the project requires it' "$COMMENT"
+          grep -qF 'run <code>uv lock --upgrade-package pyyaml</code>&#44; then <code>uv sync</code>' "$COMMENT"
           [ "$(grep -c '^<tr><td>' "$COMMENT")" = 2 ]
           cp tests/fixtures/actioncompare/pyyaml-base/uv.lock action-compare-test/uv.lock
 
