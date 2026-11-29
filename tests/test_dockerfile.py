@@ -9,6 +9,7 @@ import pytest
 from wheelgap import dockerignore, pypi
 from wheelgap.cli import main
 from wheelgap.dockerfile import (
+    _SUBCOMMAND_PROGRAMS,
     _UV_FLAGS,
     DockerfileError,
     ImageTarget,
@@ -1182,7 +1183,7 @@ def test_dockerfile_requirements_reads(tmp_path, dockerfile, files, expected):
         ),
         (
             "FROM python:3.13\nWORKDIR /app\nCOPY . .\nRUN pip install -r requirements.txt && pip download six\n",
-            ":4: `pip download six`: only `install` is read of pip's commands",
+            ":4: `pip download`: only `install` is read of pip's commands",
         ),
         ("FROM python:3.13\nWORKDIR /app\nCOPY . .\nRUN pip install .\n", ":4: pip install \\.: a project folder"),
         ("FROM python:3.13\nWORKDIR /app\nCOPY . .\nRUN uv pip install -r requirements.txt\n", ":4: .*needs --system"),
@@ -2492,7 +2493,7 @@ def test_cli_dockerfile_inputs_reads_uv_pip_system_install(tmp_path, capsys, fak
             "uv sync",
             ":4: `uv sync`: `uv sync` needs exactly one of --locked or --frozen to be read",
         ),
-        ("COPY requirements.txt ./", "uv add -r requirements.txt", ":4: `uv add -r requirements.txt` isn't read"),
+        ("COPY requirements.txt ./", "uv add -r requirements.txt", ":4: `uv add …` isn't read"),
         ("COPY requirements.txt ./", "uv pip sync --system requirements.txt", ":4: .*only `install` is read of uv pip"),
         ("COPY requirements.txt ./", "uv pip install --system --python 3.12 -r requirements.txt", ":4: .*--python"),
         ("COPY requirements.txt ./", "uv pip install --system --index-url=https://e.test -r requirements.txt", ":4:"),
@@ -5161,13 +5162,13 @@ def test_dockerfile_requirements_names_the_programs_and_tools_it_passed_over(tmp
         ('bash -c "$SETUP"', "which runs commands wheelgap can't see"),
         ("curl -LsSf https://example.test/install.sh | sh", "`sh`, which runs commands wheelgap can't see"),
         ("make install", "`make install`, which runs commands wheelgap can't see"),
-        ("python manage.py collectstatic --noinput", "`python manage.py collectstatic --noinput`, a Python script"),
+        ("python manage.py collectstatic --noinput", "`python manage.py …`, a Python script"),
         ("python -c 'import nltk; nltk.download(\"punkt\")'", "Python code wheelgap doesn't look into"),
-        ("python -m spacy download en_core_web_sm", "`python -m spacy download en_core_web_sm`, a Python module"),
-        ("mytool --setup", "`mytool --setup`, a program wheelgap doesn't know"),
+        ("python -m spacy download en_core_web_sm", "`python -m spacy download …`, a Python module"),
+        ("mytool --setup", "`mytool …`, a program wheelgap doesn't know"),
         ("$TOOL build", "a command name wheelgap can't resolve"),
         ("find . -name '*.sh' -exec sh {} +", "which runs commands wheelgap can't see"),
-        ("echo a | xargs something", "`xargs something`, which runs commands wheelgap can't see"),
+        ("echo a | xargs something", "`xargs …`, which runs commands wheelgap can't see"),
         ('eval "$CMD"', "which runs commands wheelgap can't see"),
         ("case $TARGETARCH in arm64) echo a ;; esac", "a `case` command list"),
         ("setup() { echo hi; }; setup", "a `name()` command list"),
@@ -5254,11 +5255,23 @@ _PROJECT_BUILDS = [
 ]
 
 
+def _quoted(command):
+    """How a message names a command: never its arguments as written, only the program and, for a program with
+    subcommands, up to three words after it that look like them, then … (dockerfile._command_shown)."""
+    words = command.split()
+    shown = [words[0]]
+    for word in words[1:4] if words[0] in _SUBCOMMAND_PROGRAMS else []:
+        if not re.fullmatch(r"-m|[a-z][a-z0-9-]{0,19}", word):
+            break
+        shown.append(word)
+    return " ".join(shown + (["…"] if len(shown) < len(words) else []))
+
+
 @pytest.mark.parametrize(("run", "spelling"), _PROJECT_SCRIPTS + _PROJECT_BUILDS)
 def test_dockerfile_requirements_warns_about_project_code_after_the_last_install(tmp_path, run, spelling):
     lines, report = _inputs(tmp_path, f"{_INSTALL}RUN {run}\n")
     assert lines == [4]  # the answer is still given
-    shown = run.rpartition("| ")[2].partition(" <")[0]  # the command of the line, without its redirect
+    shown = _quoted(run.rpartition("| ")[2].partition(" <")[0])  # the command of the line, without its redirect
     assert report.warnings == [(5, f"`{shown}`, which runs scripts wheelgap can't see into")]
     assert [spelling for _, spelling, *_ in report.scripts] == [spelling]
     assert "programs" not in report.passed_over
@@ -5270,7 +5283,7 @@ def test_dockerfile_requirements_warns_about_project_code_before_an_install(tmp_
     # isn't complete. It still answers, as #657 decided: stopping would refuse most full-stack Dockerfiles.
     lines, report = _inputs(tmp_path, f"RUN {run}\n{_INSTALL}")
     assert lines == [5]
-    shown = run.rpartition("| ")[2].partition(" <")[0]
+    shown = _quoted(run.rpartition("| ")[2].partition(" <")[0])
     assert report.warnings == [
         (
             4,
@@ -5579,10 +5592,10 @@ def test_dockerfile_requirements_reads_only_stdin_redirects_as_a_script(tmp_path
 
 def test_dockerfile_requirements_keeps_bunx_unknown(tmp_path):
     # As on main: a program wheelgap doesn't know, a stop before an install and a warning after it.
-    with pytest.raises(DockerfileError, match=":4: this line runs `bunx some-tool`, a program wheelgap doesn't know"):
+    with pytest.raises(DockerfileError, match=":4: this line runs `bunx …`, a program wheelgap doesn't know"):
         _inputs(tmp_path, f"RUN bunx some-tool\n{_INSTALL}")
     _, report = _inputs(tmp_path, f"{_INSTALL}RUN bunx some-tool\n")
-    assert report.warnings == [(5, "`bunx some-tool`, a program wheelgap doesn't know")]
+    assert report.warnings == [(5, "`bunx …`, a program wheelgap doesn't know")]
 
 
 @pytest.mark.parametrize(
@@ -5649,15 +5662,15 @@ def test_cli_dockerfile_inputs_warns_about_a_project_script_after_the_install(tm
         # Lines that install Python packages in a way that isn't read are never passed over.
         (
             _INSTALL + "RUN poetry install --no-root\n",
-            ":5: `poetry install --no-root`: poetry installs Python packages",
+            ":5: `poetry install …`: poetry installs Python packages",
         ),
-        (_INSTALL + "RUN conda install -y numpy\n", ":5: `conda install -y numpy`: conda installs"),
+        (_INSTALL + "RUN conda install -y numpy\n", ":5: `conda install …`: conda installs"),
         (_INSTALL + "RUN pipx install black && pdm sync\n", ":5: `pipx install black`: pipx installs"),
-        (_INSTALL + "RUN python setup.py install\n", ":5: `python setup.py install` installs or builds a project"),
+        (_INSTALL + "RUN python setup.py install\n", ":5: `python setup.py …` installs or builds a project"),
         (_INSTALL + "RUN uv sync --locked\n", ":5: `uv sync` isn't read"),
         (_INSTALL + "RUN uv run pytest\n", ":5: `uv run pytest` isn't read"),
-        (_INSTALL + "RUN pip uninstall -y six\n", ":5: `pip uninstall -y six`: only `install` is read of pip's"),
-        (_INSTALL + "RUN pip config set global.index-url https://example.test\n", ":5: `pip config set"),
+        (_INSTALL + "RUN pip uninstall -y six\n", ":5: `pip uninstall`: only `install` is read of pip's"),
+        (_INSTALL + "RUN pip config set global.index-url https://example.test\n", ":5: `pip config`: only"),
         (
             _INSTALL + "RUN /opt/conda/bin/pip install -r requirements.txt\n",
             ":5: .*which Python /opt/conda/bin/pip belongs to",
@@ -5668,7 +5681,7 @@ def test_cli_dockerfile_inputs_warns_about_a_project_script_after_the_install(tm
         # An install that may not run, or may fail without failing the build.
         (
             "RUN pip install -r requirements.txt || true\n",
-            ":4: `pip install -r requirements.txt` is in a list with \\|\\|",
+            ":4: `pip install …` is in a list with \\|\\|",
         ),
         ("RUN test -f x || echo no && pip install -r requirements.txt\n", ":4: .* is in a list with \\|\\|"),
         (
@@ -5738,7 +5751,7 @@ def test_cli_dockerfile_inputs_warns_about_a_project_script_after_the_install(tm
         ),
         (
             "RUN ./gen.sh requirements.txt && pip install -r requirements.txt\n",
-            ":4: this line runs `./gen.sh requirements.txt`, a script .* before the install on the same line",
+            ":4: this line runs `./gen.sh …`, a script .* before the install on the same line",
         ),
         (
             "RUN printf '[global]\\nindex-url = https://example.test\\n' > /etc/pip.conf\n" + _INSTALL,
@@ -5864,7 +5877,7 @@ def test_dockerfile_requirements_reads_pip_installs_whatever_the_uv_settings(tmp
         # A later value uv takes replaces the refused one.
         (f"ENV UV_LINK_MODE=bogus\nENV UV_LINK_MODE=copy\nRUN {_UV_PIP}\n", None),
         # Too many digits for int() is still a refusal, not a crash.
-        (f"ENV UV_HTTP_TIMEOUT={'9' * 5000}\nRUN {_UV_PIP}\n", ":5: ENV UV_HTTP_TIMEOUT=9+ is not a value uv takes"),
+        (f"ENV UV_HTTP_TIMEOUT={'9' * 5000}\nRUN {_UV_PIP}\n", ":5: ENV UV_HTTP_TIMEOUT=… is not a value uv takes"),
         (f"ENV UV_HTTP_TIMEOUT=+{'0' * 5000}30\nRUN {_UV_PIP}\n", None),
         # An ENV that passes a known value on is checked on the value it expands to.
         (
@@ -6207,8 +6220,8 @@ _ANOTHER_INDEX = (
         ("pip install --progress-bar six", ":4: pip install --progress-bar: --dockerfile-inputs only reads"),
         ("uv pip install --system --link-mode six==1.16.0", ":4: uv pip install --link-mode: .* for uv"),
         # Only general options come before the subcommand: pip and uv exit on an install option there.
-        ("pip --compile install six", ":4: `pip --compile install six`: only `install` is read of pip's"),
-        ("pip -U install six", ":4: `pip -U install six`: only `install` is read of pip's"),
+        ("pip --compile install six", ":4: `pip --compile`: only `install` is read of pip's"),
+        ("pip -U install six", ":4: `pip -U`: only `install` is read of pip's"),
         ("uv pip --strict install --system six==1.16.0", ":4: .*only `install` is read of uv pip"),
         ("pip install six || true", ":4: `pip install six` is in a list with \\|\\|"),
         # uv picks its own version for a range, so under uv a name must be pinned.
@@ -6655,18 +6668,18 @@ _BEFORE_INSTALL = [
     # Lines wheelgap can't see into, before the install: they may rewrite the file, write a pip.conf, set PIP_ values.
     ("RUN ./setup.sh\n" + _INSTALL, ":4: this line runs `./setup.sh`, a script .* before the install on line 5"),
     ("RUN make deps && pip install -r requirements.txt\n", ":4: this line runs `make deps`.* on the same line"),
-    ("RUN python manage.py migrate\n" + _INSTALL, ":4: this line runs `python manage.py migrate`"),
+    ("RUN python manage.py migrate\n" + _INSTALL, ":4: this line runs `python manage.py …`"),
     ("RUN python -c 'import os'\n" + _INSTALL, ":4: this line runs `python -c"),
-    ("RUN frobnicate --all\n" + _INSTALL, ":4: this line runs `frobnicate --all`, a program wheelgap doesn't know"),
-    ("RUN dpkg -i /tmp/x.deb\n" + _INSTALL, ":4: this line runs `dpkg -i /tmp/x.deb`, which installs a package file"),
+    ("RUN frobnicate --all\n" + _INSTALL, ":4: this line runs `frobnicate …`, a program wheelgap doesn't know"),
+    ("RUN dpkg -i /tmp/x.deb\n" + _INSTALL, ":4: this line runs `dpkg …`, which installs a package file"),
     ("RUN apt-get install -y ./x.deb\n" + _INSTALL, ":4: .*which installs a package file"),
     ("RUN rpm -Uvh /tmp/x.rpm\n" + _INSTALL, ":4: .*which installs a package file"),
     ("RUN apk add --allow-untrusted /tmp/x.apk\n" + _INSTALL, ":4: .*which installs a package file"),
     ('ENV PATH "/opt/x/bin:$PATH"\n' + _INSTALL, ":5: .*ENV PATH on line 4 puts /opt/x/bin first"),
     ("RUN bash -c 'pip install six' _\n" + _INSTALL, ":4: this line runs `bash -c"),
-    ("RUN bash -lc 'pip install six'\n" + _INSTALL, ":4: this line runs `bash -lc"),
+    ("RUN bash -lc 'pip install six'\n" + _INSTALL, ":4: this line runs `bash …`"),
     ("RUN su -c 'pip install six' root\n" + _INSTALL, ":4: this line runs `su -c"),
-    ("RUN timeout 600 pip install six\n" + _INSTALL, ":4: this line runs `timeout 600"),
+    ("RUN timeout 600 pip install six\n" + _INSTALL, ":4: this line runs `timeout …`"),
     ("RUN sudo -H pip install six\n" + _INSTALL, ":4: this line runs `sudo -H"),
     ("RUN awk 'BEGIN{system(\"pip install six\")}'\n" + _INSTALL, ":4: this line runs `awk"),
     # M1: heredocs. One that names an installer stops wherever it is; any other before an install stops too.
@@ -6730,7 +6743,7 @@ _BEFORE_INSTALL = [
     ("ENV PATH=/opt/x/bin:$PATH\nRUN uv pip install --system -r requirements.txt\n", ":5: .*puts /opt/x/bin first"),
     ("ARG PATH=/opt/x/bin\n" + _INSTALL, ":5: .*the ARG on line 4 sets PATH"),
     # Config folders written whole, and mounts over the working folder or a config folder.
-    ("RUN cp -r /tmp/etc/. /etc/\n" + _INSTALL, ":4: `cp -r /tmp/etc/. /etc/` writes into /etc/"),
+    ("RUN cp -r /tmp/etc/. /etc/\n" + _INSTALL, ":4: `cp …` writes into /etc/"),
     ("RUN cp -r /tmp/cfg/. /root/.config/\n" + _INSTALL, ":4: .* writes into /root/.config/"),
     ("RUN mv /tmp/.config /root/\n" + _INSTALL, ":4: .* writes into /root/"),
     ("RUN mv /tmp/cfg /root/.config\n" + _INSTALL, ":4: .* writes into /root/.config"),
@@ -6754,7 +6767,7 @@ _BEFORE_INSTALL = [
     # A pip that isn't the newest picks files by other rules.
     (
         "RUN pip install pip==19.3.1\n" + _INSTALL,
-        ":4: this line runs `pip install pip==19.3.1`, which installs a pip version",
+        ":4: this line runs `pip install …`, which installs a pip version",
     ),
     ("RUN pip install 'pip<24' setuptools\n" + _INSTALL, ":4: .*installs a pip version wheelgap doesn't answer for"),
     # A name an ENV and then an ARG set: BuildKit gives the ARG's value, the classic builder the ENV's.
@@ -6885,6 +6898,93 @@ def test_dockerfile_messages_never_echo_a_credential(tmp_path, run, secret):
         text = str(error)
     assert secret not in text
     assert "s3cret" not in text
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        # BuildKit expands an ENV or ARG key too (expandKvp, ArgCommand.Expand): any variable may be the one set.
+        "ARG N=PIP_INDEX_URL\nENV $N=https://idx.example/simple\n",
+        "ARG N=PIP_INDEX\nENV ${N}_URL=https://idx.example/simple\n",
+        "ARG N=PIP_INDEX_URL\nARG $N=https://idx.example/simple\n",
+        "ARG N=PIP_INDEX_URL\nENV $N https://idx.example/simple\n",
+        "ENV N=UV_INDEX_URL\nENV $N=https://idx.example/simple\n",
+        "ENV $UNKNOWN=1\n",
+    ],
+)
+def test_dockerfile_requirements_refuses_an_env_or_arg_key_with_a_variable(tmp_path, lines):
+    with pytest.raises(DockerfileError, match=r"names its variable with a variable, so it may set any of them"):
+        _inputs(tmp_path, lines + _INSTALL)
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        # A variable in the value is read as before.
+        'ENV FOO="bar $X"\n',
+        "ENV FOO bar $X\n",
+        "ARG X\nENV FOO=$X\n",
+    ],
+)
+def test_dockerfile_requirements_reads_a_variable_in_an_env_value(tmp_path, lines):
+    assert _inputs(tmp_path, lines + _INSTALL)[0] == [4 + lines.count("\n")]
+
+
+@pytest.mark.parametrize(
+    ("files", "lines", "landed"),
+    [
+        # As a RUN's write there: an installer, a .pth file or a start-up hook where a later pip would use it.
+        (("bin/pip",), "COPY bin/pip /usr/local/bin/pip\n", "/usr/local/bin/pip"),
+        (("bin/pip3",), "COPY bin/ /usr/local/bin/\n", "/usr/local/bin/pip3"),
+        (("tools/uv",), "COPY tools/uv /usr/bin/\n", "/usr/bin/uv"),
+        (("python",), "ENV PATH=$PATH:/opt/py/bin\nCOPY python /opt/py/bin/\n", "/opt/py/bin/python"),
+        (("evil.pth",), "COPY evil.pth /usr/local/lib/python3.13/site-packages/\n", "site-packages/evil.pth"),
+        (("pkg/__init__.py",), "COPY pkg/ /usr/local/lib/python3.13/site-packages/pkg/\n", "site-packages/pkg"),
+        (("sitecustomize.py",), "ENV PYTHONPATH=/opt/hooks\nCOPY sitecustomize.py /opt/hooks/\n", "sitecustomize"),
+        (("hooks/usercustomize.py",), "ENV PYTHONPATH=/opt/h\nCOPY hooks/ /opt/h/\n", "/opt/h/usercustomize.py"),
+        (("u.py",), "COPY u.py /root/.local/lib/python3.13/site-packages/usercustomize.py\n", "usercustomize"),
+        (("rootfs/usr/local/bin/pip",), "COPY rootfs/ /\n", "/usr/local/bin/pip"),
+    ],
+)
+def test_dockerfile_requirements_refuses_a_copy_over_the_python_pip_runs(tmp_path, files, lines, landed):
+    with pytest.raises(DockerfileError, match=rf"this line copies .*{re.escape(landed)}.*, which a later pip, Python"):
+        _inputs(tmp_path, lines + _INSTALL, files=("requirements.txt", *files))
+
+
+@pytest.mark.parametrize(
+    ("files", "lines"),
+    [
+        (("entrypoint.sh",), "COPY entrypoint.sh /usr/local/bin/\n"),
+        (("app/main.py",), "ENV PYTHONPATH=/app\nCOPY app/ /app/\n"),
+        (("bin/pip",), "COPY bin/pip /opt/tools/pip\n"),
+        (("docs/x.md",), "COPY docs/ /\n"),
+    ],
+)
+def test_dockerfile_requirements_reads_a_copy_elsewhere(tmp_path, files, lines):
+    assert _inputs(tmp_path, lines + _INSTALL, files=("requirements.txt", *files))[0] == [4 + lines.count("\n")]
+
+
+def test_dockerfile_requirements_copy_over_pip_after_the_last_install_is_passed_over(tmp_path):
+    lines, _ = _inputs(tmp_path, _INSTALL + "COPY bin/pip /usr/local/bin/pip\n", files=("requirements.txt", "bin/pip"))
+    assert lines == [4]
+
+
+@pytest.mark.parametrize(
+    ("run", "read"),
+    [
+        # `--` ends the options; a quoted NAME= is a literal name, read as the unquoted one is.
+        ("export -- FOO=1 && pip install -r requirements.txt", True),
+        ("export -- PIP_INDEX_URL=https://idx && pip install -r requirements.txt", False),
+        ('export "PATH=$PATH:/opt/x/bin" && pip install -r requirements.txt', True),
+        ('export "PATH=/opt/x/bin:$PATH" && pip install -r requirements.txt', False),
+    ],
+)
+def test_dockerfile_requirements_reads_export_options_and_quoted_names(tmp_path, run, read):
+    if read:
+        assert _inputs(tmp_path, f"RUN {run}\n")[0] == [4]
+    else:
+        with pytest.raises(DockerfileError, match=r":4: (PIP_INDEX_URL is set|.*puts /opt/x/bin first)"):
+            _inputs(tmp_path, f"RUN {run}\n")
 
 
 def test_requirements_file_messages_never_echo_a_credential(tmp_path):
@@ -7220,7 +7320,7 @@ def test_cli_dockerfile_inputs_says_a_single_copied_file_is_not_followed(tmp_pat
         ("RUN ruby -e 'system(\"pip install idna==3.10\")'\n" + _INSTALL, ":4: .*names an installer"),  # r2
         (
             "RUN echo x | sed 'e pip install idna==3.10'\n" + _INSTALL,
-            ":4: .*`sed e pip install idna==3.10`, which names an installer",
+            ":4: .*`sed …`, which names an installer",
         ),  # r3
         ("RUN git -c alias.x='!pip install idna==3.10' x\n" + _INSTALL, ":4: .*names an installer"),  # r5
         ("RUN npm exec -- python3 -m pip install idna\n" + _INSTALL, ":4: .*names an installer"),

@@ -1063,13 +1063,13 @@ def test_check_lockfile_deps_uses_no_on_disk_cache(tmp_path, monkeypatch):
     ("text", "names"),
     [
         ("-e .\napp==1.0\n", ". (editable)"),
-        ("https://example.org/foo-1.0.tar.gz\napp==1.0\n", "https://example.org/foo-1.0.tar.gz (url)"),
+        ("https://example.org/foo-1.0.tar.gz\napp==1.0\n", "https://example.org/… (url)"),
         ("./vendor/pkg\napp==1.0\n", "./vendor/pkg (path)"),
         # Refused even where no target matches its marker, as the command line lists it as skipped.
         ('foo @ https://example.org/foo-1.0.tar.gz ; sys_platform == "linux"\napp==1.0\n', "foo (url)"),
         (
             "-e .\nhttps://example.org/foo-1.0.tar.gz\napp==1.0\n",
-            ". (editable), https://example.org/foo-1.0.tar.gz (url)",
+            ". (editable), https://example.org/… (url)",
         ),
     ],
 )

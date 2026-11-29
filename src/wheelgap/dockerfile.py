@@ -12,7 +12,7 @@ import shlex
 import sys
 import tomllib
 from collections import deque
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import NoReturn
@@ -112,13 +112,15 @@ class DockerfileError(ValueError):
     """A Dockerfile line wheelgap can't read for sure. The message is redacted (logsafe.redact): it may quote it."""
 
     def __init__(self, *args: object) -> None:
-        super().__init__(*(redact(arg) if isinstance(arg, str) else arg for arg in args))
+        super().__init__(*(redact(arg, quoted=False) if isinstance(arg, str) else arg for arg in args))
 
 
 def _shown(text: str, limit: int) -> str:
-    """`text` quoted from the Dockerfile for a message: redacted first, then cut to `limit` characters, so no part of
-    a secret is left by the cut."""
-    return redact(text)[:limit]
+    """`text` quoted from the Dockerfile for a message: redacted first, then cut to `limit` characters (with …), so
+    no part of a secret is left by the cut. Every quote of Dockerfile text in a message goes through here, or through
+    _command_shown, which names a command without its arguments."""
+    text = redact(text)
+    return text if len(text) <= limit else f"{text[: limit - 1]}…"
 
 
 class UnknownImageError(DockerfileError):
@@ -497,7 +499,7 @@ def _heredocs(instruction: str, escape: str = "\\") -> list[tuple[str, bool]]:
     except RecursionError:
         # Go has no such limit (around 400 nested ${a:-...} here), so BuildKit reads the line: we can't say how.
         raise DockerfileError(
-            f"{instruction[:80]}...: nested too deeply for wheelgap to find its heredocs, pass -p/-t instead"
+            f"{_shown(instruction, 80)}: nested too deeply for wheelgap to find its heredocs, pass -p/-t instead"
         ) from None
     return docs
 
@@ -758,7 +760,7 @@ def _parse_froms(
             )
         if differs:
             reason = (
-                f"# syntax={syntax} may read the heredocs in {instruction.strip()[:60]!r} differently from "
+                f"# syntax={syntax} may read the heredocs in {_shown(instruction.strip(), 60)!r} differently from "
                 "docker/dockerfile 1.16 and later, which wheelgap follows"
             )
             error = HeredocSyntaxError(f"{reason}, pass -p/-t instead")
@@ -2112,6 +2114,7 @@ class _ShellError(Exception):
 
 _SAFE_VALUE_RE = re.compile(r"[A-Za-z0-9_./:=,@%+-]+", re.ASCII)  # expands to itself, unquoted: one field, no glob
 _ASSIGNMENT_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=", re.ASCII)
+_QUOTED_NAME_RE = re.compile(r"[\"']([A-Za-z_][A-Za-z0-9_]*)=", re.ASCII)
 _NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*", re.ASCII)
 # Assignments inside an expansion: `${NAME=value}`, `${NAME:=value}`, and `NAME=`, `NAME+=`... in `$((...))` or
 # `((...))`. They set NAME in the shell, which `set -a` or an earlier `export NAME` puts in the environment.
@@ -2129,9 +2132,14 @@ def _named_variables(words: Sequence[_Word]) -> tuple[list[tuple[str, _Word]], l
     (`declare -n R=NAME`, which makes R stand for any variable), how to show it; None when every name is literal."""
     assigns: list[tuple[str, _Word]] = []
     names: list[str] = []
-    for word in words[1:]:
-        if word.assigns:  # an unquoted NAME= as written
-            assigns.append((word.assigns, _Word(word.text.partition("=")[2], word.exact)))
+    operands = list(words[1:])
+    if "--" in (word.text for word in operands):  # the end of the options
+        end = next(i for i, word in enumerate(operands) if word.text == "--")
+        operands = [*operands[:end], *operands[end + 1 :]]
+    for word in operands:
+        if word.assigns or word.quoted_name:  # NAME= as written, unquoted or quoted
+            name = word.assigns or word.quoted_name or ""
+            assigns.append((name, _Word(word.text.partition("=")[2], word.exact)))
             continue
         name, equals, value = word.text.partition("=")
         if not word.exact or word.variables or not (_NAME_RE.fullmatch(name) or re.fullmatch(r"[-+][A-Za-z]+", name)):
@@ -2178,6 +2186,7 @@ class _Word:
     brackets: bool = False  # not exact only for an unquoted [...], as in `pip install uvicorn[standard]`
     variables: tuple[str, ...] = ()  # the variables whose known value is in `text`
     assigns: str | None = None  # NAME, for a word that starts with an unquoted NAME=
+    quoted_name: str | None = None  # NAME, for a word that starts with a quoted "NAME= or 'NAME=: a name as written
 
 
 @dataclass
@@ -2189,6 +2198,37 @@ class _Command:
     after: str = ""
     nested: bool = False  # inside a command substitution, or the string of `sh -c`
     subshell: bool = False  # inside ( )
+
+
+_SUBCOMMAND_RE = re.compile(r"-m|-c|[a-z][a-z0-9-]{0,19}", re.ASCII)
+# Programs whose first words are subcommands (`pip download`, `npm run`, `cargo build`): a message may name those. Any
+# other program's words may be anything, a password among them, so a message names the program alone.
+_SUBCOMMAND_PROGRAMS = frozenset(
+    "pip pip3 python python3 uv uvx npm npx yarn pnpm bun deno node cargo go cmake ninja make mvn gradle dotnet ruby "
+    "php java poetry pdm pipenv conda mamba micromamba pipx hatch pixi apt apt-get apk dnf yum microdnf zypper git "
+    "corepack bash sh dash ash su timeout sudo".split()
+)
+
+
+def _command_shown(words: Sequence[_Word], *named: str) -> str:
+    """A command for a message, never its arguments as written (they may hold credentials redact() can't tell): the
+    program, then, for a program in _SUBCOMMAND_PROGRAMS, up to three words after it that look like subcommands
+    (`pip download`, `python -m pip install`, `bash -c`), then the words `named` (the one a message is about: a
+    script, a folder), each through _shown, then … for the rest."""
+    if not words:
+        return ""
+    shown = [_shown(words[0].text, 60)]
+    program = posixpath.basename(words[0].text)
+    if _PIP_RE.fullmatch(program) or _PYTHON_RE.fullmatch(program) or program in _SUBCOMMAND_PROGRAMS:
+        for word in words[1:4]:
+            if not word.exact or not _SUBCOMMAND_RE.fullmatch(word.text):
+                break
+            shown.append(word.text)
+    count = len(shown)
+    shown += [_shown(text, 60) for text in named if text not in shown]
+    if count + len(named) < len(words):
+        shown.append("…")
+    return " ".join(shown)
 
 
 class _Shell:
@@ -2255,6 +2295,8 @@ class _Shell:
             else:
                 if m := _ASSIGNMENT_RE.match(text, start):
                     word.assigns = m.group(1)
+                elif m := _QUOTED_NAME_RE.match(text, start):
+                    word.quoted_name = m.group(1)  # `export "PATH=$PATH:/x"`: not an assignment word, a literal name
                 command.words.append(word)
         if command.words or command.assigns or command.redirects:
             self._finish(command, before, "")
@@ -2704,6 +2746,67 @@ def _over_python(path: str, venvs: Mapping[str, object]) -> bool:
     )
 
 
+def _startup_hook(name: str) -> bool:
+    """Whether a file or folder named `name` in a folder on sys.path may run in a later pip: a module pip imports
+    (_importable, .pth files among them) or the start-up hooks sitecustomize and usercustomize."""
+    return _importable(name) or name.removesuffix(".py") in ("sitecustomize", "usercustomize")
+
+
+def _copied_files(copy: _Copy) -> Iterator[tuple[str, str]]:
+    """(folder in the image, name) for each entry a COPY from the build context puts at the top of where it lands:
+    a file under its own name (or dest's), a folder's entries as they are on disk (Docker copies a folder's
+    contents). Files the build context's .dockerignore leaves out are counted too: more, never fewer."""
+    for rel, host, folder in copy.sources:
+        if folder:
+            try:
+                names = sorted(entry.name for entry in host.iterdir())
+            except OSError:
+                names = []
+            for name in names:
+                yield copy.dest, name
+        elif copy.into:
+            yield copy.dest, posixpath.basename(rel.rstrip("/"))
+        else:
+            yield posixpath.dirname(copy.dest), posixpath.basename(copy.dest)
+
+
+def _copy_over_python(
+    copy: _Copy, path_dirs: Collection[str], import_dirs: Collection[str], venvs: Mapping[str, object]
+) -> str | None:
+    """For a COPY from the build context, the first path it puts where a later install's pip, Python or uv would use
+    it, as _over_python reads a RUN's write: a Python, pip or uv in a bin folder or a folder on PATH, anything under a
+    Python's lib folder (site-packages, a .pth file), a venv or a user site (~/.local), or, in a folder on PYTHONPATH,
+    sitecustomize, usercustomize or a module pip imports. A folder copied over a whole tree (`COPY rootfs/ /`) is
+    looked at file by file on disk."""
+    path_dirs = set(path_dirs) | _BIN_DIRS
+    starts = (*venvs, "/root/.local", *import_dirs)
+
+    def hit(path: str) -> bool:
+        folder, name = posixpath.split(path)
+        return (
+            (folder in path_dirs and _PYTHON_FILE_RE.fullmatch(name) is not None)
+            or re.search(r"/lib/python3[0-9.]*(?:/|$)|/(?:site|dist)-packages(?:/|$)|^/home/[^/]+/\.local(?:/|$)", path)
+            is not None
+            or any(path == venv or path.startswith(venv.rstrip("/") + "/") for venv in (*venvs, "/root/.local"))
+            or any(folder == d and _startup_hook(name) for d in import_dirs)
+        )
+
+    for folder, name in _copied_files(copy):
+        if hit(path := posixpath.join(folder, name)):
+            return path
+    # A folder copied above those folders: `COPY rootfs/ /`, `COPY usr/ /usr/`.
+    for _rel, host, is_folder in copy.sources:
+        above = any(d == copy.dest or d.startswith(copy.dest.rstrip("/") + "/") for d in (*path_dirs, *starts))
+        if is_folder and (above or copy.dest.rstrip("/") in ("", "/usr", "/usr/local", "/usr/lib", "/home")):
+            for dirpath, dirnames, filenames in os.walk(host):
+                dirnames.sort()
+                for name in sorted(filenames + dirnames):
+                    rel = Path(dirpath, name).relative_to(host).as_posix()
+                    if hit(path := posixpath.join(copy.dest, rel)):
+                        return path
+    return None
+
+
 def _image_name(image: str) -> str:
     """The repository of an image reference, without its tag or digest."""
     image = image.split("@", 1)[0]
@@ -3097,7 +3200,6 @@ class _RunReader:
                 risky_setting = name
         for index, command in enumerate(commands):
             words = list(command.words)
-            texts = [word.text for word in words]
             assigns = list(command.assigns)
             conditional = None
             negated = False
@@ -3230,14 +3332,20 @@ class _RunReader:
                         "environment with a Python --dockerfile-inputs doesn't know"
                     )
                 if conditional:
-                    stop(f"`{' '.join(texts)}` is {conditional}, so --dockerfile-inputs can't tell whether it runs")
+                    stop(
+                        f"`{_command_shown(command.words)}` is {conditional}, so --dockerfile-inputs can't tell "
+                        "whether it runs"
+                    )
                 if special:
                     stop(
                         f"RUN --mount=type={special[0]} with an install isn't read by --dockerfile-inputs: it can "
                         "bring files or credentials the Dockerfile doesn't show"
                     )
                 if any(operator.endswith("<") for operator, _ in command.redirects):
-                    stop(f"`{' '.join(texts)}` reads its input from a redirect, which --dockerfile-inputs doesn't read")
+                    stop(
+                        f"`{_command_shown(command.words)}` reads its input from a redirect, which --dockerfile-inputs "
+                        "doesn't read"
+                    )
                 detail.cwd, detail.cwd_error, detail.seen = cwd, cwd_error, len(self.mentions)
                 for name in dict.fromkeys(name for word in command.words for name in word.variables):
                     if name in (arg_values or {}) and name in env:
@@ -3275,7 +3383,11 @@ class _RunReader:
             if first == "cd" and kind == "shell":
                 target = words[1] if len(words) == 2 else None
                 if conditional or command.subshell or target is None or not target.exact or target.text == "-":
-                    cwd, cwd_error = None, f"line {number}: the folder after `{' '.join(texts)}` isn't known"
+                    cwd, cwd_error = (
+                        None,
+                        f"line {number}: the folder after `{_command_shown(words, *(w.text for w in words[1:2]))}` "
+                        "isn't known",
+                    )
                 elif target.text.startswith("/"):
                     cwd, cwd_error = posixpath.normpath(target.text), None
                 elif cwd is not None:
@@ -3313,19 +3425,21 @@ class _RunReader:
                     )
                 if _names_config(text):
                     self.config_error = (
-                        f"line {number}: `{_shown(' '.join(texts), 60)}` names {text}, which may be a pip or uv "
+                        f"line {number}: `{_command_shown(command.words)}` names {_shown(text, 60)}, which may be "
+                        "a pip or uv "
                         "config file"
                     )
                     break
                 if self.uv_config_error is None and "pyproject.toml" in text.lower():
                     self.uv_config_error = (
-                        f"line {number}: `{_shown(' '.join(texts), 60)}` names {text}, which may be a "
+                        f"line {number}: `{_command_shown(command.words)}` names {_shown(text, 60)}, which may be a "
                         "pyproject.toml with a [tool.uv] table uv pip install reads settings from"
                     )
                 configured = _config_folder(folder) or folder in self.venvs or _within(folder, self.config_dirs)
                 if configured and not self._copies_no_config(words):
                     self.config_error = (
-                        f"line {number}: `{_shown(' '.join(texts), 60)}` writes into {text}, where pip or uv may "
+                        f"line {number}: `{_command_shown(command.words)}` writes into {_shown(text, 60)}, where pip "
+                        "or uv may "
                         "read a config file"
                     )
                     break
@@ -3575,7 +3689,7 @@ class _RunReader:
         """(class, detail) for one simple command: ("install", _Install), ("warning", what it runs), or a class it is
         passed over as. A command that installs Python packages in a way that isn't read is an error (`stop`)."""
         first = words[0]
-        shown = _shown(" ".join(word.text for word in words), 70)
+        shown = _command_shown(words)
         if not first.exact:
             return "warning", f"`{shown}`, a command name wheelgap can't resolve"
         name = first.text
@@ -3584,7 +3698,7 @@ class _RunReader:
         texts = [word.text for word in words[1:]]
         if (pythonish or base == "uv") and (index := _install_index_option(texts, uv=True)):
             # Not the words after an index option: a URL may hold credentials even where redact() can't tell.
-            shown = f"{name} … {index}"
+            shown = f"{_shown(name, 60)} … {index}"
         if (_PIP_RE.fullmatch(base) and texts[:1] and texts[0] in _PIP_PROBES) or (
             _PYTHON_RE.fullmatch(base)
             and (
@@ -3640,11 +3754,12 @@ class _RunReader:
                 return "warning", f"`{shown}`, Python code wheelgap doesn't look into"
             if posixpath.basename(option) == "setup.py":
                 stop(
-                    f"`{shown}` installs or builds a project from its setup.py, which --dockerfile-inputs doesn't read"
+                    f"`{_command_shown(words, option)}` installs or builds a project from its setup.py, which "
+                    "--dockerfile-inputs doesn't read"
                 )
             if posixpath.basename(option) == "get-pip.py":
                 return "installer-tools", "pip"
-            return "warning", f"`{shown}`, a Python script wheelgap doesn't look into"
+            return "warning", f"`{_command_shown(words, option)}`, a Python script wheelgap doesn't look into"
         if base == "uv":
             if self.path is not None:  # uv pip install --system installs for the first Python on the PATH
                 self._python("python", "python", cwd, shown, stop)
@@ -3658,7 +3773,11 @@ class _RunReader:
         if base in (".", "source") and len(args) == 1 and args[0].exact and args[0].text.endswith("/bin/activate"):
             return "venv", ""
         if base in _SHELLS or base in (".", "source", "eval", "make", "xargs"):
-            return "warning", f"`{shown}`, which runs commands wheelgap can't see"
+            script = next((word.text for word in args if word.exact and not word.text.startswith("-")), None)
+            # A script file by its path, never a command string (`bash -lc '…'`), which may hold anything.
+            code = any(re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", text) for text in texts)
+            named = (script,) if script and base in (*_SHELLS, ".", "source") and not code and " " not in script else ()
+            return "warning", f"`{_command_shown(words, *named)}`, which runs commands wheelgap can't see"
         if base == "find" and any(word.text in ("-exec", "-execdir", "-ok", "-okdir") for word in args):
             return "warning", f"`{shown}`, which runs commands wheelgap can't see"
         if base not in _READ_COMMANDS | _NO_HIDDEN_COMMANDS | _SYSTEM_COMMANDS and _HIDDEN_INSTALL_RE.search(
@@ -3739,7 +3858,8 @@ class _RunReader:
                     "builders differ on which value a RUN sees (BuildKit the ARG's, the classic builder the ENV's)"
                 )
             stop(
-                f"`{shown}`: {unknown.text} isn't a value --dockerfile-inputs can read (a variable with no value in "
+                f"`{shown}`: {_shown(unknown.text, 60)} isn't a value --dockerfile-inputs can read (a variable "
+                "with no value in "
                 "the Dockerfile, a command substitution or a glob)"
             )
         read, other = _read_uv_flags([word.text for word in args], "sync")
@@ -3801,7 +3921,10 @@ class _RunReader:
         if subcommand in ("--version", "-V", "list", "freeze", "check", "show", "cache", "help", "debug", "tree"):
             return "pip", ""  # nothing is installed, and nothing is read
         if subcommand != "install":
-            stop(f"`{shown}`: only `install` is read of {tool}'s commands, and this one may change what is installed")
+            stop(
+                f"`{tool} {_shown(args[0].text, 40)}`: only `install` is read of {tool}'s commands, and this one may "
+                "change what is installed"
+            )
         if uv:
             for level in (pre_install, _read_uv_flags([word.text for word in args[1:]], "install")[0]):
                 if problem := _uv_flags_problem(level):
@@ -3835,7 +3958,8 @@ class _RunReader:
                     "builders differ on which value a RUN sees (BuildKit the ARG's, the classic builder the ENV's)"
                 )
             stop(
-                f"`{shown}`: {unknown.text} isn't a value --dockerfile-inputs can read (a variable with no value in "
+                f"`{shown}`: {_shown(unknown.text, 60)} isn't a value --dockerfile-inputs can read (a variable "
+                "with no value in "
                 "the Dockerfile, a command substitution or a glob)"
             )
         rest = [word.text for word in args]
@@ -3926,6 +4050,19 @@ def _env_pairs(
         else:
             pairs.append((name, None, True))
     return pairs
+
+
+def _key_has_variable(keyword: str, args: str) -> bool:
+    """Whether an ENV or ARG names a variable with a `$`, as in `ENV $N=value`, `ENV ${N}_URL=value`, `ARG $N=value`
+    or the legacy `ENV $N value`; True when wheelgap can't split it to tell."""
+    first = re.split(r"[ \t]+", args.strip(), maxsplit=1)[0]
+    if keyword == "ENV" and "=" not in first:
+        return "$" in first
+    try:
+        raw = _ShellLexer(args, raw_quotes=True, raw_escapes=False).words()
+    except (_LexError, RecursionError):
+        return "$" in args
+    return any("$" in word.partition("=")[0] for word in raw)
 
 
 def _written_value(args: str, name: str) -> str | None:
@@ -4314,7 +4451,7 @@ def _dockerfile_requirements(
         for number, instruction in instructions:
             if _heredoc_args(instruction, "\\") is not None:
                 raise DockerfileError(
-                    f"line {number}: # syntax={syntax} may read the heredocs in {instruction.strip()[:60]!r} "
+                    f"line {number}: # syntax={syntax} may read the heredocs in {_shown(instruction.strip(), 60)!r} "
                     "differently from docker/dockerfile 1.16 and later, which wheelgap follows"
                 )
     if not froms:
@@ -5000,6 +5137,21 @@ def _dockerfile_requirements(
                 _add_dir(dirs, workdir)
         elif keyword == "COPY":
             copies.append(copy := _read_copy(number, args, workdir, dirs, context, context_label, ignore_rules))
+            if (
+                copy.foreign is None
+                and copy.error is None
+                and (
+                    landed := _copy_over_python(
+                        copy,
+                        python_dirs.get("PATH", (0, []))[1],
+                        python_dirs.get("PYTHONPATH", (0, []))[1],
+                        reader.venvs,
+                    )
+                )
+            ):
+                # As a RUN's write there is (_over_python): it may be the pip, Python or uv a later install runs,
+                # or code Python runs at start-up (a .pth file, sitecustomize) that changes what pip does.
+                report.unseen.append((number, f"copies {_shown(landed, 80)}, which a later pip, Python or uv may use"))
             if _copies_config(copy, _PIP_CONFIG_NAMES, context, ignore_rules) or (
                 copy.foreign is not None and _within(copy.dest, reader.config_dirs)
             ):
@@ -5041,6 +5193,13 @@ def _dockerfile_requirements(
                 env.clear()
                 if re.search(r"(?<![A-Za-z0-9_])(?:PIP|UV)_", args):
                     run_error = f"line {number}: an {keyword} setting PIP_ or UV_ variables changes what pip installs"
+                elif _key_has_variable(keyword, args):
+                    # BuildKit expands an ENV or ARG key too (expandKvp, ArgCommand.Expand): `ENV $N=…` with
+                    # N=PIP_INDEX_URL sets PIP_INDEX_URL.
+                    run_error = (
+                        f"line {number}: this {keyword} names its variable with a variable, so it may set any of them, "
+                        "PIP_ and UV_ settings too, and change what pip or uv installs"
+                    )
                 if "PATH" in args:
                     # `ENV PATH "$PATH:/root/go/bin"`: the legacy form with quotes, still split as written.
                     written = _written_value(args, "PATH") if keyword == "ENV" else None

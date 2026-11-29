@@ -339,7 +339,11 @@ copy changes the dependency set):
   `sed 'e pip install x'`, `git -c alias.x='!pip install x' x`, `npm exec -- pip install x`);
 - a write over the image's Python or pip (`ln -sf /usr/bin/python3 /usr/local/bin/python`,
   `update-alternatives --install /usr/bin/python3 …`, `cp`/`tee`/`>` onto `/usr/local/bin/pip`, `sed -i` in a
-  Python's `lib/python3.X`, a `.pth` file, anything in a venv);
+  Python's `lib/python3.X`, a `.pth` file, anything in a venv), and, **after 0.14.0**, a `COPY` from the build
+  context that puts the same there (`COPY bin/pip /usr/local/bin/pip`, a pip, Python or uv on a folder `ENV PATH`
+  adds, a `.pth` file or a package in `site-packages`, `~/.local`, and a `sitecustomize.py`, `usercustomize.py` or
+  a module pip imports in a folder on `ENV PYTHONPATH`; a folder copied over `/`, `/usr` and the like is looked at
+  file by file);
 - `pip install pip==X` (or another pin or upper bound on pip);
 - every other `COPY --from=STAGE-OR-IMAGE` (a folder may hold installed packages: a venv, `site-packages`,
   `--target` output, wheels), also before the install, as long as it doesn't land on the image's Python (a bin
@@ -351,11 +355,14 @@ copy changes the dependency set):
 #### What is refused, and why
 
 Each item is exit 2, `path:line` with the reason; nothing is looked up. "Before an install" means before one
-wheelgap reads, in an earlier `RUN` or earlier on the same one. **After 0.14.0**, a reason or warning that quotes the line hides what looks
-like a credential, as `***`: a URL's user and password, the value of `--config-setting` / `-C KEY=VALUE` or of a
-flag such as `--token` or `--password`, a `NAME=VALUE` whose name has a part such as `TOKEN`, `PASSWORD` or
-`SECRET` (or ends in `_KEY` or `_PASS`), and an `Authorization:` header. The same goes for an error that quotes a
-requirements file or a lockfile line.
+wheelgap reads, in an earlier `RUN` or earlier on the same one. **After 0.14.0**, a reason or warning names a command by its program and
+subcommand (`pip download`, `uv add …`), with the one word it is about (a script, a flag, a folder), never the
+rest of the line, which may hold a credential. What it does quote is redacted first: a URL shows only its scheme and
+host (`https://idx.example/…`), and the value of `--config-setting` / `-C KEY=VALUE`, of `-p` and of flags such as
+`--token`, `--password` or `--bearer`, a query value, a known token (`ghp_…`, `pypi-…`, `AKIA…`), a `NAME=VALUE`
+whose name has `PASS`, `TOKEN`, `SECRET`, `KEY`, `JWT`, `AUTH` or `CRED` in it (a requirement such as
+`google_auth==2.0` isn't one) and an `Authorization:` header's credentials show as `***`. The same goes for an error
+that quotes a requirements file or a lockfile line, in every output format.
 
 | Refused | Why | What to do instead |
 | --- | --- | --- |
@@ -379,6 +386,7 @@ requirements file or a lockfile line.
 | An install under `RUN --mount=type=bind`, `secret` or `ssh`, or under a cache or tmpfs mount over the requirements file's folder, a pip config folder, or a folder wheelgap can't resolve | Which file is read may differ per build | Unmount the folder, or copy the file in |
 | A requirements file that an earlier unread command names, or names a folder or glob that covers it (`sed -i … requirements.txt`, `curl -o`, `git clone … .`), or that `tar`, `unzip` or `patch` in its folder, or `git checkout`/`pull`/`reset`/`stash`/`apply`/… anywhere, may have changed | What the file says at build time isn't what is on disk | `COPY` the file in, or move the command after the install |
 | A command that names a pip or uv config file (`pip.conf`, `uv.toml`, `.netrc`, `/etc/xdg/pip`) or writes a whole folder pip reads one from (`cp -r cfg/. /etc/`, `mv cfg /root/.config`, a home folder, `/usr/local`) | The config may change what the install fetches | Move the write after the install |
+| An `ENV` or `ARG` whose variable name has a `$` in it (`ENV $N=…`, `ENV ${N}_URL=…`, `ARG $N=…`, **after 0.14.0**) | BuildKit expands the name, so it may set any variable, `PIP_` and `UV_` settings too | Name the variable as written |
 | `PIP_…`/`UV_…` set on the `RUN` (by an assignment, `export`, `declare -x` or `typeset -x`, or an `export` whose names aren't known, such as `export $(cat .env \| xargs)`) or by `ENV`/`ARG`, unless in the fine list above. **After 0.14.0**, also one named with no value (`export PIP_INDEX_URL`, `export "PIP_INDEX_URL"=…`), or set by `read`, `printf -v`, a `for` loop or `${PIP_…:=…}` / `$(( … ))`; and on a `RUN` that installs, any `export`, `declare`, `typeset`, `readonly`, `local`, `read` or `printf -v` whose name isn't literal (`export $X=…`) or a `declare -n` | The setting may change which files are picked | Drop the setting, or use a form the list above allows |
 | `ADD`, globs in `COPY` | Which files land is unknown | Use `COPY` with literal paths |
 | A `COPY --from` that may put a requirements file where an install reads it, bring a pip or uv config file (also into a folder an `ENV HOME`, `XDG_CONFIG_HOME` or `XDG_CONFIG_DIRS` points pip at), or land on the image's Python or pip before an install (`/usr/local`, `/usr/local/lib`, the bin folders, `/root/.local`, a home folder, a venv); a `COPY --from` into the working folder (or of a standard-library or pip module's name into it) before `python -m pip`, which imports from there first; with `--deps`, any `COPY --from` that may bring packages before an install | What it brings isn't followed — it may hold packages, a config file or another pip | Copy from the build context, or move the `COPY --from` after the install |

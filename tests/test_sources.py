@@ -6,6 +6,7 @@ import pytest
 
 from wheelgap import pypi, sources
 from wheelgap.check import Status, check, poetry_roots_note
+from wheelgap.logsafe import redact
 from wheelgap.sources import (
     Source,
     SourceError,
@@ -1123,7 +1124,8 @@ def test_requirements_url_and_env_var_constraints_are_refused(tmp_path, monkeypa
     (tmp_path / "c.txt").write_text("ranged==1.0\n", encoding="utf-8")
     path = tmp_path / "requirements.txt"
     path.write_text(f"ranged\n{line}\n", encoding="utf-8")
-    with pytest.raises(SourceError, match=re.escape(f"requirements.txt:2: {line}: ") + f".*{why}"):
+    # The URL is named by its host alone (logsafe.redact): its path may hold a token.
+    with pytest.raises(SourceError, match=re.escape(f"requirements.txt:2: {redact(line)}: ") + f".*{why}"):
         parse_requirements(path)
 
 
@@ -1131,7 +1133,7 @@ def test_requirements_url_constraint_in_an_included_file_is_refused(tmp_path):
     (tmp_path / "base.txt").write_text("-c https://example.com/upper.txt\n", encoding="utf-8")
     path = tmp_path / "requirements.txt"
     path.write_text("-r base.txt\nranged\n", encoding="utf-8")
-    with pytest.raises(SourceError, match=re.escape("base.txt:1: -c https://example.com/upper.txt: ")):
+    with pytest.raises(SourceError, match=re.escape("base.txt:1: -c https://example.com/…: ")):
         parse_requirements(path)
 
 

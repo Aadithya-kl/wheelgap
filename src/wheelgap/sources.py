@@ -52,7 +52,7 @@ class SourceError(ValueError):
     """An input wheelgap can't read for sure. The message is redacted (logsafe.redact): it may quote the input."""
 
     def __init__(self, *args: object) -> None:
-        super().__init__(*(redact(arg) if isinstance(arg, str) else arg for arg in args))
+        super().__init__(*(redact(arg, quoted=False) if isinstance(arg, str) else arg for arg in args))
 
 
 # A Poetry 2.x lock's extras for an extras selection: (every extra in its [extras] table, the ones selected), canonical.

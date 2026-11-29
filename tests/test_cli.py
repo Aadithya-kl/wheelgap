@@ -602,7 +602,11 @@ def test_requirements_abbreviated_unread_constraint_is_refused(capsys, fake_pypi
     req = tmp_path / "requirements.txt"
     req.write_text(f"{line}\nnumpy\n", encoding="utf-8")
     code, out, err = run(capsys, str(req), "-p", "3.13", "-t", "linux-x86_64")
-    assert code == 2 and f"requirements.txt:1: {line}: pip reads a constraints file" in err
+    assert (
+        code == 2
+        and f"requirements.txt:1: {line.replace('/constraints/upper/2023.1', '/…')}: pip reads a constraints file"
+        in err
+    )
     assert fake_pypi == []
 
 
@@ -4651,7 +4655,7 @@ def test_requirements_unread_constraints_are_refused(capsys, fake_pypi, tmp_path
     req.write_text(f"-c {target}\nnumpy\n", encoding="utf-8")
     code, out, err = run(capsys, str(req), "-p", "3.13", "-t", "linux-x86_64")
     assert code == 2 and out == ""
-    assert f"a.txt:1: -c {target}: pip reads a constraints file" in err
+    assert f"a.txt:1: -c {target.replace('/cons.txt', '/…')}: pip reads a constraints file" in err
     assert fake_pypi == []  # nothing is checked at its newest release
 
 

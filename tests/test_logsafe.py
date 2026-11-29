@@ -420,8 +420,8 @@ def test_invalid_pixi_pypi_names_are_input_errors(capsys, fake_pypi, fixtures, t
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
-        ("uv sync --locked https://user:secret@idx.example/simple", "uv sync --locked https://***@idx.example/simple"),
-        ("git+https://ghp_x@github.com/o/r.git", "git+https://***@github.com/o/r.git"),
+        ("uv sync --locked https://user:secret@idx.example/simple", "uv sync --locked https://idx.example/…"),
+        ("git+https://ghp_x@github.com/o/r.git", "git+https://github.com/…"),
         ("pip install --config-setting=token=abc x", "pip install --config-setting=*** x"),
         ("pip install --config-settings key=v x", "pip install --config-settings *** x"),
         ("pip install -C build=1 -Cfoo=bar x", "pip install -C *** -C*** x"),

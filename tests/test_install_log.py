@@ -181,9 +181,10 @@ def test_pdm_normal_output_cannot_distinguish_an_index_package_from_a_local_one(
 @pytest.mark.parametrize(
     "source,named",
     [
-        ("https://private.example/simple/pyaudio/", "https://private.example/simple"),
-        ("https://user:secret@private.example/simple/pyaudio/", "https://private.example/simple"),
-        ("file:///local/pyaudio/", "file:///local/pyaudio"),
+        # Named by scheme and host alone (logsafe.redact): a path may hold a token.
+        ("https://private.example/simple/pyaudio/", "https://private.example/…"),
+        ("https://user:secret@private.example/simple/pyaudio/", "https://private.example/…"),
+        ("file:///local/pyaudio/", "file:///…"),
     ],
 )
 def test_pdm_other_source_is_refused(source, named):
@@ -546,7 +547,7 @@ INDEXES = "Looking in indexes: https://pypi.org/simple, https://__token__:****@p
 
 def test_another_index_is_refused():
     assert failed_builds("Looking in indexes: https://pypi.org/simple/\n" + log("pip23-laggard.log"))
-    with pytest.raises(SourceError, match=r"another index than PyPI \(https://private\.example/simple\)") as e:
+    with pytest.raises(SourceError, match=r"another index than PyPI \(https://private\.example/…\)") as e:
         failed_builds(INDEXES + log("pip23-laggard.log"))
     assert "token" not in str(e.value)
     assert failed_builds(INDEXES + log("pip23-laggard.log"), other_index=True) == [("laggard", "1.0")]
