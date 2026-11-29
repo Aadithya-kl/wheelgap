@@ -1859,91 +1859,161 @@ _PIP_FLAGS_READ = (
 )
 
 
-# `uv pip install` flags that are read. uv has its own flags: of pip's harmless ones above it takes --upgrade (-U),
-# --quiet (-q), --compile and --break-system-packages with the same meaning, it has no --no-input, --root-user-action
-# or --prefer-binary, and it takes --disable-pip-version-check only to warn that it does nothing (`uv pip install
-# --help`, uv 0.13.1; --compile is a hidden alias of --compile-bytecode). --strict only checks the environment after
-# the install and warns (exit 0), and --no-python-downloads doesn't change the Python --system finds.
-# --reinstall only installs the same requirements again; --refresh only revalidates cached data, which can't pick
-# another version for the pinned requirements a uv line is read for.
-# https://docs.astral.sh/uv/reference/cli/#uv-pip-install
-_UV_HARMLESS_FLAGS = (
-    "--no-cache",
-    "--no-cache-dir",
-    "--upgrade",
-    "-U",
-    "-q",
-    "--quiet",
-    "--compile-bytecode",
-    "--compile",
-    "--no-progress",
-    "--reinstall",
-    "--refresh",
-    "--no-editable",
-    "--break-system-packages",
-    "--no-break-system-packages",
-    "--strict",
-    "--no-python-downloads",
-    "--system-certs",
-)
-# uv's global options among them, which it also takes between `pip` and `install`, as it does verbose below;
-# uv 0.13.1 exits on the others there (`uv pip --compile-bytecode install`: "unexpected argument").
-_UV_GLOBAL_FLAGS = (
-    "--no-cache",
-    "--no-cache-dir",
-    "-q",
-    "--quiet",
-    "--no-progress",
-    "--no-python-downloads",
-    "--system-certs",
-)
-# uv's output flags: repeatable, and counted when the short form is repeated (-qq is quieter, -vv more verbose).
-_UV_QUIET_RE = re.compile(r"-q+|--quiet")
-_UV_VERBOSE_RE = re.compile(r"-v+|--verbose")
+@dataclass(frozen=True)
+class _UvFlag:
+    """A flag of `uv pip install` or `uv sync` that --dockerfile-inputs reads (see _UV_FLAGS)."""
 
+    names: tuple[str, ...]  # its canonical spelling first, then uv's aliases for it
+    where: frozenset[str]  # the command levels uv takes it at: "pip" (`uv pip FLAG install`), "install", "sync"
+    value: str | None = None  # for a flag with a value: the values uv takes (a regex); it exits on any other
+    repeat: bool = False  # uv takes it more than once at one level: a list flag, or a counted one (-qq)
+    equals: bool = True  # with a value: also read as `--flag=VALUE`
+    listed: str = ""  # how the "only reads" messages name it, if not by its first name
 
-def _uv_quiet_verbose_conflict(texts: list[str]) -> bool:
-    """uv exits when quiet and verbose are combined at one command level."""
-    return any(_UV_VERBOSE_RE.fullmatch(text) for text in texts) and any(_UV_QUIET_RE.fullmatch(text) for text in texts)
+    @property
+    def shown(self) -> str:
+        return self.listed or self.names[0]
 
 
 # uv's package names: ASCII letters or digits at both ends, with -, _ or . between; it exits on any other value.
 _UV_PACKAGE_NAME = r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?"
-_UV_VALUE_FLAGS = {
-    "--link-mode": "clone|copy|hardlink|symlink",
-    "--output-format": "text|json",
-    "--color": "auto|always|never",
-    "--keyring-provider": "disabled|subprocess",
-    "--no-editable-package": _UV_PACKAGE_NAME,
-    "--refresh-package": _UV_PACKAGE_NAME,
-    "--reinstall-package": _UV_PACKAGE_NAME,
-}  # uv's possible values; it exits on any other
-_UV_GLOBAL_VALUE_FLAGS = {"--color": _UV_VALUE_FLAGS["--color"]}
-_UV_FLAGS_READ = (
-    "--system, -r FILE, -c FILE, --no-cache, --no-cache-dir, --upgrade (-U), --quiet (-q), "
-    "--verbose (-v), --compile-bytecode (--compile), --no-progress, --reinstall, --refresh, "
-    "--no-editable, --no-editable-package NAME, --refresh-package NAME, --reinstall-package NAME, --link-mode, "
-    "--output-format, --color, "
-    "--keyring-provider, "
-    "--break-system-packages, --no-break-system-packages, --strict, --no-python-downloads, --system-certs and "
-    "--no-deps"
+_UV_FILE = r"(?!-)[\s\S]*"  # a -r or -c FILE: any word that isn't a flag
+_UV_ALL = frozenset(("pip", "install", "sync"))  # uv's global options: before `install` too, and after `sync`
+_UV_INSTALL = frozenset(("install",))
+_UV_SYNC_ONLY = frozenset(("sync",))
+_UV_BOTH = frozenset(("install", "sync"))
+# The `uv pip install` and `uv sync` flags that are read, and nothing else: one table, so a flag's aliases, its
+# values, where uv takes it and whether it may be repeated can't disagree between the two readers. uv exits (code
+# 2, "cannot be used multiple times") when a flag that isn't a list or a count is given twice at one command level,
+# an alias counting as the same flag (`--compile --compile-bytecode`), and --dockerfile-inputs refuses that line too.
+# A flag given once before `install` and once after it is two levels, which uv takes (`uv pip -q install -q`).
+# scripts/check_uv_flags.py checks every row against a real uv: each spelling taken once at each level it lists,
+# a second use refused or taken as `repeat` says, and each pair of aliases the same (uv 0.13.1 and 0.13.10).
+#
+# Of pip's harmless flags above uv takes --upgrade (-U), --quiet (-q), --compile and --break-system-packages with the
+# same meaning, it has no --no-input, --root-user-action or --prefer-binary, and it takes --disable-pip-version-check
+# only to warn that it does nothing (`uv pip install --help`, uv 0.13.1; --compile is a hidden alias of
+# --compile-bytecode). --strict only checks the environment after the install and warns (exit 0), and
+# --no-python-downloads doesn't change the Python --system finds. --reinstall only installs the same requirements
+# again; --refresh only revalidates cached data, which can't pick another version for the pinned requirements a uv
+# line is read for. --no-editable is a no-op where editable lines are refused. --locked or --frozen (exactly one) keep
+# `uv sync` from relocking, and the --no-install-* flags, --inexact and the output flags don't change which locked
+# dependencies are installed. -r, -c, --system, --no-deps, --upgrade, --no-dev and --no-python-downloads are read
+# for what they change (_pip_install_files, _uv_sync).
+# https://docs.astral.sh/uv/reference/cli/#uv-pip-install and https://docs.astral.sh/uv/reference/cli/#uv-sync
+_UV_FLAGS = (
+    _UvFlag(("--system",), _UV_INSTALL),
+    _UvFlag(
+        ("-r", "--requirement", "--requirements"), _UV_INSTALL, _UV_FILE, repeat=True, equals=False, listed="-r FILE"
+    ),
+    _UvFlag(
+        ("-c", "--constraint", "--constraints"), _UV_INSTALL, _UV_FILE, repeat=True, equals=False, listed="-c FILE"
+    ),
+    _UvFlag(("--locked",), _UV_SYNC_ONLY),
+    _UvFlag(("--frozen",), _UV_SYNC_ONLY),
+    _UvFlag(("--no-dev",), _UV_SYNC_ONLY),
+    _UvFlag(("--no-install-project",), _UV_SYNC_ONLY),
+    _UvFlag(("--no-install-workspace",), _UV_SYNC_ONLY),
+    _UvFlag(("--no-install-local",), _UV_SYNC_ONLY),
+    _UvFlag(("--inexact",), _UV_SYNC_ONLY),
+    _UvFlag(("--no-cache", "--no-cache-dir"), _UV_ALL, listed="--no-cache, --no-cache-dir"),
+    _UvFlag(("--upgrade", "-U"), _UV_INSTALL, listed="--upgrade (-U)"),
+    _UvFlag(("--quiet", "-q"), _UV_ALL, repeat=True, listed="--quiet (-q)"),
+    _UvFlag(("--verbose", "-v"), _UV_ALL, repeat=True, listed="--verbose (-v)"),
+    _UvFlag(("--compile-bytecode", "--compile"), _UV_BOTH, listed="--compile-bytecode (--compile)"),
+    _UvFlag(("--no-progress",), _UV_ALL),
+    _UvFlag(("--reinstall",), _UV_BOTH),
+    _UvFlag(("--refresh",), _UV_BOTH),
+    _UvFlag(("--no-editable",), _UV_BOTH),
+    _UvFlag(("--no-editable-package",), _UV_BOTH, _UV_PACKAGE_NAME, repeat=True, listed="--no-editable-package NAME"),
+    _UvFlag(("--refresh-package",), _UV_BOTH, _UV_PACKAGE_NAME, repeat=True, listed="--refresh-package NAME"),
+    _UvFlag(("--reinstall-package",), _UV_BOTH, _UV_PACKAGE_NAME, repeat=True, listed="--reinstall-package NAME"),
+    _UvFlag(("--link-mode",), _UV_BOTH, "clone|copy|hardlink|symlink"),
+    _UvFlag(("--output-format",), _UV_BOTH, "text|json"),
+    _UvFlag(("--color",), _UV_ALL, "auto|always|never"),
+    _UvFlag(("--keyring-provider",), _UV_BOTH, "disabled|subprocess"),
+    _UvFlag(("--break-system-packages",), _UV_INSTALL),
+    _UvFlag(("--no-break-system-packages",), _UV_INSTALL),
+    _UvFlag(("--strict",), _UV_INSTALL),
+    _UvFlag(("--no-python-downloads",), _UV_ALL),
+    _UvFlag(("--system-certs",), _UV_ALL),
+    _UvFlag(("--no-deps",), _UV_INSTALL),
 )
+_UV_FLAG_NAMES = {name: flag for flag in _UV_FLAGS for name in flag.names}
+# uv's output flags are counted: their short form may be repeated in one word, -qq quieter, -vv more verbose.
+_UV_COUNTED_RE = re.compile(r"-([qv])\1+")
 
 
-def _read_flag_words(rest: list[str], i: int, uv: bool) -> int:
-    """How many words from `rest[i]` on are a flag that is read and ignored, with its value: 0 when `rest[i]` isn't
-    one, or its value isn't one the installer takes (the installer exits then, and wheelgap refuses the line)."""
-    if uv and (_UV_VERBOSE_RE.fullmatch(rest[i]) or _UV_QUIET_RE.fullmatch(rest[i])):
+def _uv_flags_listed(level: str, leave_out: tuple[str, ...] = ()) -> str:
+    """The flags read at `level`, for an "only reads" message."""
+    shown = [flag.shown for flag in _UV_FLAGS if level in flag.where and flag.names[0] not in leave_out]
+    return f"{', '.join(shown[:-1])} and {shown[-1]}"
+
+
+_UV_FLAGS_READ = _uv_flags_listed("install")
+
+
+def _uv_flag(texts: Sequence[str], i: int, level: str) -> tuple[_UvFlag, int, str | None] | None:
+    """The flag of _UV_FLAGS that `texts[i]` is at `level`, how many words it takes and its value, or None when it
+    isn't one there, or its value isn't one uv takes (uv exits then, and wheelgap refuses the line)."""
+    text = texts[i]
+    option, equals, value = text.partition("=")
+    flag = _UV_FLAG_NAMES.get(option[:2] if _UV_COUNTED_RE.fullmatch(option) else option)
+    if flag is None or level not in flag.where:
+        return None
+    if flag.value is None:
+        return None if equals else (flag, 1, None)
+    if equals:
+        return (flag, 1, value) if flag.equals and re.fullmatch(flag.value, value) else None
+    if i + 1 < len(texts) and re.fullmatch(flag.value, texts[i + 1]):
+        return flag, 2, texts[i + 1]
+    return None
+
+
+def _read_uv_flags(texts: Sequence[str], level: str) -> tuple[list[tuple[_UvFlag, str, str | None]], list[str]]:
+    """The words of one command level of a uv line: (each flag of _UV_FLAGS read, as written and with its value, in
+    order; every other word, in order)."""
+    read: list[tuple[_UvFlag, str, str | None]] = []
+    other: list[str] = []
+    i = 0
+    while i < len(texts):
+        if found := _uv_flag(texts, i, level):
+            flag, width, value = found
+            read.append((flag, texts[i].partition("=")[0], value))
+            i += width
+        else:
+            other.append(texts[i])
+            i += 1
+    return read, other
+
+
+def _uv_flags_problem(read: Sequence[tuple[_UvFlag, str, str | None]]) -> str | None:
+    """Why uv exits on the flags `_read_uv_flags` read at one command level, or None: quiet with verbose, or a
+    second use of a flag it takes once, under any of its names."""
+    flags = {flag for flag, _, _ in read}
+    if _UV_FLAG_NAMES["--quiet"] in flags and _UV_FLAG_NAMES["--verbose"] in flags:
+        return "uv's --quiet and --verbose conflict; drop one"
+    seen: dict[_UvFlag, str] = {}
+    for flag, text, _ in read:
+        if flag in seen and not flag.repeat:
+            name = flag.names[0]
+            spelled = "" if seen[flag] == text == name else f" (here as {seen[flag]} and {text})"
+            return f"uv exits when {name} is repeated{spelled}; drop one"
+        seen[flag] = text
+    return None
+
+
+def _read_flag_words(rest: list[str], i: int) -> int:
+    """How many words from `rest[i]` on are a `pip install` flag that is read and ignored, with its value: 0 when
+    `rest[i]` isn't one, or its value isn't one pip takes (pip exits then, and wheelgap refuses the line)."""
+    if rest[i] in _PIP_HARMLESS_FLAGS:
         return 1
-    if rest[i] in (_UV_HARMLESS_FLAGS if uv else _PIP_HARMLESS_FLAGS):
-        return 1
-    values = _UV_VALUE_FLAGS if uv else _PIP_VALUE_FLAGS
     option, equals, value = rest[i].partition("=")
-    if option not in values:
+    if option not in _PIP_VALUE_FLAGS:
         return 0
     if equals:
-        return 1 if re.fullmatch(values[option], value) else 0
-    return 2 if i + 1 < len(rest) and re.fullmatch(values[option], rest[i + 1]) else 0
+        return 1 if re.fullmatch(_PIP_VALUE_FLAGS[option], value) else 0
+    return 2 if i + 1 < len(rest) and re.fullmatch(_PIP_VALUE_FLAGS[option], rest[i + 1]) else 0
 
 
 # PEP 751 lock names (packaging.pylock.is_valid_pylock_path): pip 26.1 and later install `pip install -r pylock.toml`
@@ -3511,10 +3581,7 @@ class _RunReader:
 
     def _uv_sync(self, number, args, shown, stop):  # type: ignore[no-untyped-def]
         """`uv sync ARGS`: `uv sync --locked` or `--frozen` (so the lock copied into the image is what is
-        installed), optionally `--no-dev`, `--no-install-project`, `--no-install-workspace`, `--no-install-local`,
-        `--no-editable`, `--compile-bytecode`/`--compile`, `--reinstall`, `--refresh`, `--inexact`, `--link-mode`,
-        `--output-format`, `--color`, `--keyring-provider`, `--no-editable-package`, `--refresh-package` and
-        `--reinstall-package` with uv's values, and the harmless global flags."""
+        installed), optionally with the other flags _UV_FLAGS reads at "sync", each once unless uv repeats it."""
         if unknown := next((word for word in args if not word.exact), None):
             if both := next((name for name in self.ambiguous if re.search(rf"\$\{{?{name}\b", unknown.text)), None):
                 stop(
@@ -3525,48 +3592,16 @@ class _RunReader:
                 f"`{shown}`: {unknown.text} isn't a value --dockerfile-inputs can read (a variable with no value in "
                 "the Dockerfile, a command substitution or a glob)"
             )
-        texts = [word.text for word in args]
-        if _uv_quiet_verbose_conflict(texts):
-            stop(f"`{shown}`: uv's --quiet and --verbose conflict; drop one")
-        seen: set[str] = set()
-        i = 0
-        while i < len(texts):
-            text = texts[i]
-            if text in _UV_GLOBAL_FLAGS or _UV_VERBOSE_RE.fullmatch(text) or _UV_QUIET_RE.fullmatch(text):
-                i += 1
-                continue
-            if text in ("--locked", "--frozen", "--no-dev"):
-                seen.add(text)
-                i += 1
-                continue
-            if text in (
-                "--no-install-project",
-                "--no-install-workspace",
-                "--no-install-local",
-                "--no-editable",
-                "--compile-bytecode",
-                "--compile",
-                "--reinstall",
-                "--refresh",
-                "--inexact",
-            ):
-                i += 1
-                continue
-            if text in _UV_VALUE_FLAGS and i + 1 < len(texts) and re.fullmatch(_UV_VALUE_FLAGS[text], texts[i + 1]):
-                i += 2
-                continue
-            option, equals, value = text.partition("=")
-            if equals and option in _UV_VALUE_FLAGS and re.fullmatch(_UV_VALUE_FLAGS[option], value):
-                i += 1
-                continue
+        read, other = _read_uv_flags([word.text for word in args], "sync")
+        if problem := _uv_flags_problem(read):
+            stop(f"`{shown}`: {problem}")
+        if other:
             stop(
-                f"`{shown}`: only `uv sync --locked` or `--frozen` (optionally `--no-dev`, `--no-install-project`, "
-                "`--no-install-workspace`, `--no-install-local`, `--no-editable`, `--compile-bytecode`/`--compile`, "
-                "`--reinstall`, `--refresh`, `--inexact`, or `--link-mode`/`--output-format`/`--color`/"
-                "`--keyring-provider`/`--no-editable-package`/`--refresh-package`/"
-                "`--reinstall-package` with uv's values) is read by --dockerfile-inputs, "
-                "and this one may change what is installed"
+                f"`{shown}`: only `uv sync --locked` or `--frozen` is read by --dockerfile-inputs, optionally with "
+                f"{_uv_flags_listed('sync', ('--locked', '--frozen'))} (with a value uv takes), and this one may "
+                "change what is installed"
             )
+        seen = {flag.names[0] for flag, _, _ in read}
         if ("--locked" in seen) == ("--frozen" in seen):
             stop(
                 f"`{shown}`: `uv sync` needs exactly one of --locked or --frozen to be read, or the lock in the "
@@ -3582,30 +3617,24 @@ class _RunReader:
             None,
             sync=True,
             sync_no_dev="--no-dev" in seen,
-            no_python_downloads="--no-python-downloads" in texts,
+            no_python_downloads="--no-python-downloads" in seen,
         )
 
     def _pip(self, number, args, uv, uv_system, shown, stop):  # type: ignore[no-untyped-def]
         """`pip ARGS` or `uv pip ARGS`."""
         tool = "uv pip" if uv else "pip"
-        pre_install: list[str] = []
-        while args:
-            if args[0].text in (_UV_GLOBAL_FLAGS if uv else _PIP_GLOBAL_FLAGS) or (
-                uv and (_UV_VERBOSE_RE.fullmatch(args[0].text) or _UV_QUIET_RE.fullmatch(args[0].text))
-            ):
-                pre_install.append(args[0].text)
-                args = args[1:]  # before the subcommand, as in `pip --no-cache-dir install`
-                continue
-            if uv:
-                option, equals, value = args[0].text.partition("=")
-                if option in _UV_GLOBAL_VALUE_FLAGS:
-                    if equals and re.fullmatch(_UV_GLOBAL_VALUE_FLAGS[option], value):
-                        args = args[1:]
-                        continue
-                    if not equals and len(args) > 1 and re.fullmatch(_UV_GLOBAL_VALUE_FLAGS[option], args[1].text):
-                        args = args[2:]  # `uv pip --color never install`, a global option before the subcommand
-                        continue
-            break
+        # Flags before the subcommand, as in `pip --no-cache-dir install` or `uv pip --color never install`.
+        pre_install: list[tuple[_UvFlag, str, str | None]] = []
+        if uv:
+            texts = [word.text for word in args]
+            i = 0
+            while i < len(texts) and (found := _uv_flag(texts, i, "pip")):
+                pre_install.append((found[0], texts[i].partition("=")[0], found[2]))
+                i += found[1]
+            args = args[i:]
+        else:
+            while args and args[0].text in _PIP_GLOBAL_FLAGS:
+                args = args[1:]
         if not args:
             return "shell", ""
         subcommand = args[0].text if args[0].exact else None
@@ -3613,12 +3642,10 @@ class _RunReader:
             return "pip", ""  # nothing is installed, and nothing is read
         if subcommand != "install":
             stop(f"`{shown}`: only `install` is read of {tool}'s commands, and this one may change what is installed")
-        if uv and (_uv_quiet_verbose_conflict(pre_install) or _uv_quiet_verbose_conflict([word.text for word in args])):
-            stop(f"`{shown}`: uv's --quiet and --verbose conflict; drop one")
-        if uv and [word.text for word in args].count("--no-editable") > 1:
-            stop(f"`{shown}`: uv exits when --no-editable is repeated; drop one")
-        if uv and [word.text for word in args].count("--no-break-system-packages") > 1:
-            stop(f"`{shown}`: uv exits when --no-break-system-packages is repeated; drop one")
+        if uv:
+            for level in (pre_install, _read_uv_flags([word.text for word in args[1:]], "install")[0]):
+                if problem := _uv_flags_problem(level):
+                    stop(f"`{shown}`: {problem}")
         # An unquoted name[extra] is a glob to the shell, which leaves it as written unless a file of that very
         # shape (the name plus one letter of the extras) is in the folder: read as the requirement it spells, once
         # read_install has checked that the folder holds no such file (_Install.globs).
@@ -3656,12 +3683,16 @@ class _RunReader:
         # name, and a value the installer doesn't take leaves the flag among the names, for _pip_install_files to
         # refuse.
         named: list[str] = []
+        if uv:
+            read, named = _read_uv_flags(rest[1:], "install")
+            if any(flag.names[0] in ("-r", "-c") for flag, _, _ in read):
+                named = [*named, "-r"]  # files to install from: not only installer tools
         i = 1
-        while i < len(rest):
-            if width := _read_flag_words(rest, i, uv):
+        while not uv and i < len(rest):
+            if width := _read_flag_words(rest, i):
                 i += width
                 continue
-            if rest[i] not in (("--system", "--no-deps") if uv else ("--prefer-binary", "--no-deps")):
+            if rest[i] not in ("--prefer-binary", "--no-deps"):
                 named.append(rest[i])
             i += 1
         tools = [_requirement_name(text) for text in named]
@@ -3879,33 +3910,23 @@ def _pip_install_files(
     no_deps = False
     upgrade = False
     system = uv_system
+    if uv:
+        # uv's own flags (_UV_FLAGS): a pip flag is read on a uv line only where uv has it with the same meaning.
+        # uv spells the two file options --requirements and --constraints, and takes pip's spellings too.
+        read, words = _read_uv_flags(rest[1:], "install")
+        for flag, _, value in read:
+            name = flag.names[0]
+            if name == "-r" and value is not None:
+                files.append(value)
+            elif name == "-c" and value is not None:
+                constraints.append(value)
+            system = system or name == "--system"
+            no_deps = no_deps or name == "--no-deps"
+            upgrade = upgrade or name == "--upgrade"
+        names = [_command_line_requirement(number, tool, text) for text in words]
     i = 1
-    while i < len(rest):
-        if uv:
-            # uv's own flags, first: a pip flag is read on a uv line only where uv has it with the same meaning.
-            # uv spells the two file options --requirements and --constraints, and takes pip's spellings too.
-            has_file = i + 1 < len(rest) and not rest[i + 1].startswith("-")
-            if rest[i] in ("-r", "--requirement", "--requirements") and has_file:
-                files.append(rest[i + 1])
-                i += 2
-            elif rest[i] in ("-c", "--constraint", "--constraints") and has_file:
-                constraints.append(rest[i + 1])
-                i += 2
-            elif rest[i] == "--system":
-                system = True
-                i += 1
-            elif rest[i] == "--no-deps":
-                no_deps = True
-                i += 1
-            elif rest[i] in ("--upgrade", "-U"):
-                upgrade = True
-                i += 1
-            elif width := _read_flag_words(rest, i, uv):
-                i += width
-            else:
-                names.append(_command_line_requirement(number, tool, rest[i]))
-                i += 1
-        elif rest[i] in ("-r", "--requirement") and i + 1 < len(rest) and not rest[i + 1].startswith("-"):
+    while not uv and i < len(rest):
+        if rest[i] in ("-r", "--requirement") and i + 1 < len(rest) and not rest[i + 1].startswith("-"):
             files.append(rest[i + 1])
             i += 2
         elif rest[i] in ("-c", "--constraint") and i + 1 < len(rest) and not rest[i + 1].startswith("-"):
@@ -3917,7 +3938,7 @@ def _pip_install_files(
         elif rest[i] in ("--upgrade", "-U"):
             upgrade = True
             i += 1
-        elif width := _read_flag_words(rest, i, uv):
+        elif width := _read_flag_words(rest, i):
             i += width
         elif rest[i] == "--prefer-binary":
             prefer_binary = True

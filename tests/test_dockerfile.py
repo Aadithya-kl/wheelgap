@@ -1,12 +1,15 @@
+import itertools
 import json
 import os
 import re
+from pathlib import Path
 
 import pytest
 
 from wheelgap import dockerignore, pypi
 from wheelgap.cli import main
 from wheelgap.dockerfile import (
+    _UV_FLAGS,
     DockerfileError,
     ImageTarget,
     InputsReport,
@@ -3886,6 +3889,155 @@ def test_dockerfile_requirements_refuses_uv_nonrepeatable_flag_twice(tmp_path, f
     path = _context(tmp_path, f"FROM python:3.13\nWORKDIR /app\nCOPY . .\nRUN {command}\n")
     with pytest.raises(DockerfileError, match=rf"uv exits when {re.escape(flag)} is repeated"):
         dockerfile_requirements(path, uv_installs=set())
+
+
+_UV_SAMPLE_FILES = {"-r": "requirements.txt", "-c": "constraints.txt"}
+
+
+def _uv_spellings(flag, name):
+    """Each way to write `name` of a _UV_FLAGS row with a value uv takes: `NAME VALUE`, and `NAME=VALUE` if read."""
+    if flag.value is None:
+        return [name]
+    value = _UV_SAMPLE_FILES.get(flag.names[0]) or ("packaging" if "[" in flag.value else flag.value.split("|")[0])
+    return [f"{name} {value}", f"{name}={value}"] if flag.equals else [f"{name} {value}"]
+
+
+def _uv_twice(repeat):
+    """Each row's flag given twice at one command level it is read at, under each pair of its names."""
+    for flag in _UV_FLAGS:
+        if flag.repeat != repeat:
+            continue
+        for level in sorted(flag.where):
+            for first, second in itertools.product(flag.names, repeat=2):
+                for words in itertools.product(_uv_spellings(flag, first), _uv_spellings(flag, second)):
+                    yield pytest.param(level, " ".join(words), flag.names[0], id=f"{level}: {' '.join(words)}")
+
+
+def _uv_line(level, words):
+    """A uv line that is read with `words` at `level`, adding --locked, --system and -r FILE where they're missing."""
+    names = {word.partition("=")[0] for word in words.split()}
+    if level == "sync":
+        return f"uv sync {words}" + ("" if names & {"--locked", "--frozen"} else " --locked")
+    if level == "pip":
+        return f"uv pip {words} install --system -r requirements.txt"
+    system = "" if "--system" in names else " --system"
+    files = "" if names & {"-r", "--requirement", "--requirements"} else " -r requirements.txt"
+    return f"uv pip install{system} {words}{files}"
+
+
+def _read_uv_line(tmp_path, level, words):
+    if level == "sync":
+        return _sync_inputs(tmp_path, _UV_SYNC.format(_uv_line(level, words)))[0]
+    dockerfile = f"FROM python:3.13\nWORKDIR /app\nCOPY . .\nRUN {_uv_line(level, words)}\n"
+    path = _context(tmp_path, dockerfile, files=("requirements.txt", "constraints.txt"))
+    return dockerfile_requirements(path, uv_installs=set(), constraints={}, line_files={})
+
+
+@pytest.mark.parametrize(("level", "words", "name"), list(_uv_twice(repeat=False)))
+def test_dockerfile_inputs_refuses_a_uv_flag_given_twice(tmp_path, level, words, name):
+    # uv exits 2 ("cannot be used multiple times") when a flag that isn't a list or a count is given twice at one
+    # command level, under the same name or two of its aliases (scripts/check_uv_flags.py checks each row).
+    with pytest.raises(DockerfileError, match=rf":4: .*uv exits when {re.escape(name)} is repeated"):
+        _read_uv_line(tmp_path, level, words)
+
+
+@pytest.mark.parametrize(("level", "words", "name"), list(_uv_twice(repeat=True)))
+def test_dockerfile_inputs_reads_a_repeatable_uv_flag_twice(tmp_path, level, words, name):
+    # The list flags (-r, -c, --*-package NAME) and the counted -q and -v may be repeated.
+    assert _read_uv_line(tmp_path, level, words)
+
+
+@pytest.mark.parametrize(
+    ("run", "message"),
+    [
+        # #802's lines: uv exits on each, so they are refused, never answered.
+        ("uv sync --locked --locked --no-dev", "uv exits when --locked is repeated; drop one"),
+        ("uv sync --frozen --frozen", "uv exits when --frozen is repeated"),
+        ("uv sync --locked --no-dev --no-dev", "uv exits when --no-dev is repeated"),
+        ("uv sync --locked --inexact --inexact", "uv exits when --inexact is repeated"),
+        ("uv sync --locked --no-install-project --no-install-project", "uv exits when --no-install-project is"),
+        ("uv sync --locked --no-install-workspace --no-install-workspace", "uv exits when --no-install-workspace is"),
+        ("uv sync --locked --no-install-local --no-install-local", "uv exits when --no-install-local is"),
+        ("uv sync --locked --no-editable --no-editable", "uv exits when --no-editable is repeated"),
+        ("uv sync --locked --compile --compile-bytecode", r"--compile-bytecode is repeated \(here as --compile and"),
+        ("uv sync --locked --no-cache-dir --no-cache", r"--no-cache is repeated \(here as --no-cache-dir and --no"),
+        ("uv sync --locked --link-mode copy --link-mode=copy", "uv exits when --link-mode is repeated"),
+        ("uv pip install --system --reinstall --reinstall -r r.txt", "uv exits when --reinstall is repeated"),
+        ("uv pip install --system --refresh --refresh -r r.txt", "uv exits when --refresh is repeated"),
+        ("uv pip install --system --no-cache --no-cache -r r.txt", "uv exits when --no-cache is repeated"),
+        ("uv pip install --system --strict --strict -r r.txt", "uv exits when --strict is repeated"),
+        ("uv pip install --system --system -r r.txt", "uv exits when --system is repeated"),
+        ("uv pip install --system -U -U -r r.txt", r"--upgrade is repeated \(here as -U and -U\)"),
+        ("uv pip install --system --no-deps --no-deps -r r.txt", "uv exits when --no-deps is repeated"),
+        ("uv pip install --system --link-mode copy --link-mode copy -r r.txt", "--link-mode is repeated"),
+        ("uv pip install --system --color never --color=never -r r.txt", "uv exits when --color is repeated"),
+        ("uv pip install --system --output-format json --output-format json -r r.txt", "--output-format is"),
+        ("uv pip install --system --keyring-provider disabled --keyring-provider disabled -r r.txt", "--keyring"),
+        ("uv pip install --system --no-progress --no-progress -r r.txt", "uv exits when --no-progress is repeated"),
+        ("uv pip install --system --system-certs --system-certs -r r.txt", "uv exits when --system-certs is"),
+        ("uv pip install --system --compile --compile-bytecode -r r.txt", "--compile-bytecode is repeated"),
+        ("uv pip install --system -U --upgrade -r r.txt", r"--upgrade is repeated \(here as -U and --upgrade\)"),
+        ("uv pip install --system --no-cache --no-cache-dir -r r.txt", "uv exits when --no-cache is repeated"),
+        ("uv pip --no-cache --no-cache-dir install --system -r r.txt", "uv exits when --no-cache is repeated"),
+        ("uv pip --color never --color never install --system -r r.txt", "uv exits when --color is repeated"),
+    ],
+)
+def test_dockerfile_inputs_refuses_the_repeated_uv_flags_of_802(tmp_path, run, message):
+    if run.startswith("uv sync"):
+        with pytest.raises(DockerfileError, match=f":4: .*{message}"):
+            _sync_inputs(tmp_path, _UV_SYNC.format(run))
+        return
+    path = _context(tmp_path, f"FROM python:3.13\nWORKDIR /app\nCOPY . .\nRUN {run}\n", files=("r.txt",))
+    with pytest.raises(DockerfileError, match=f":4: .*{message}"):
+        dockerfile_requirements(path, uv_installs=set())
+
+
+@pytest.mark.parametrize(
+    "run",
+    [
+        # One use before `install` and one after it are two command levels, which uv takes.
+        "uv pip -q install --system -q -r requirements.txt",
+        "uv pip --no-cache install --system --no-cache -r requirements.txt",
+        "uv pip --no-cache-dir install --system --no-cache -r requirements.txt",
+        "uv pip --color never install --system --color=never -r requirements.txt",
+        "uv pip --no-progress install --system --no-progress -r requirements.txt",
+        "uv pip --system-certs install --system --system-certs -r requirements.txt",
+        # Lists and counts.
+        "uv pip install --system -r requirements.txt --requirement constraints.txt",
+        "uv pip install --system -c constraints.txt --constraint constraints.txt -r requirements.txt",
+        "uv pip install --system -q -qq --quiet -r requirements.txt",
+        "uv pip install --system -v -vv --verbose -r requirements.txt",
+        "uv pip install --system --reinstall-package a --reinstall-package b -r requirements.txt",
+        "uv pip install --system --refresh-package a --refresh-package=b -r requirements.txt",
+        # Two different flags, which uv takes together.
+        "uv pip install --system --break-system-packages --no-break-system-packages -r requirements.txt",
+    ],
+)
+def test_dockerfile_inputs_reads_uv_flags_repeated_where_uv_takes_them(tmp_path, run):
+    path = _context(
+        tmp_path,
+        f"FROM python:3.13\nWORKDIR /app\nCOPY . .\nRUN {run}\n",
+        files=("requirements.txt", "constraints.txt"),
+    )
+    found = dockerfile_requirements(path, uv_installs=set(), constraints={}, line_files={})
+    assert (4, tmp_path / "requirements.txt") in found
+
+
+def test_uv_flag_docs_match_the_table():
+    # docs/cli.md's two uv flag tables name exactly the flags _UV_FLAGS reads at that level, aliases included.
+    docs = (Path(__file__).parent.parent / "docs" / "cli.md").read_text(encoding="utf-8")
+    sections = {
+        "install": docs.split("**`uv pip install` flags.**")[1].split("**`uv sync` flags**")[0],
+        "sync": docs.split("**`uv sync` flags**")[1].split("The line is the selection")[0],
+    }
+    for level, section in sections.items():
+        cells = [line.split("|")[1] for line in section.splitlines() if line.startswith("| `")]
+        documented = {
+            re.sub(r"^-([qv])\1+$", r"-\1", name)
+            for cell in cells
+            for name in re.findall(r"(?<![\w-])--?[A-Za-z][\w-]*", cell)
+        }
+        assert documented == {name for flag in _UV_FLAGS if level in flag.where for name in flag.names}, level
 
 
 def test_dockerfile_requirements_no_deps_read_without_deps_refused_with_deps(tmp_path):
