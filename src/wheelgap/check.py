@@ -1595,6 +1595,10 @@ def check(sources: list[Source], targets: list[Target]) -> list[Row]:
                     )
                     parsed[id(resolved)] = wheel_tags(resolved.files) if resolved.files is not None else []
                 row = resolved_rows[id(resolved)]
+                if source.pdm_target_note:
+                    row.results[t] = Status.UNKNOWN
+                    row.unknown_reasons[t] = source.pdm_target_note
+                    continue
                 files = None if resolved.error else resolved.files
                 needed = i in installed[t] if installed is not None else applies(pkg, t)
                 status = (
