@@ -7044,6 +7044,50 @@ def test_dockerfile_requirements_reads_other_code_on_pythonpath(tmp_path, lines)
     assert _inputs(tmp_path, lines + _INSTALL, files=files)[0] == [4 + lines.count("\n")]
 
 
+@pytest.mark.parametrize(
+    "hook",
+    [
+        # Every form Python imports a module in: checked with CPython 3.13, where a lone sitecustomize.pyc runs.
+        "sitecustomize.py",
+        "sitecustomize.pyc",
+        "sitecustomize.pyw",
+        "sitecustomize.so",
+        "sitecustomize.cpython-313-x86_64-linux-gnu.so",
+        "sitecustomize.pyd",
+        "sitecustomize.cp313-win_amd64.pyd",
+        "sitecustomize/__init__.py",
+        "usercustomize.pyc",
+        "json.cpython-313.pyc",
+        "email/__init__.py",
+    ],
+)
+def test_dockerfile_requirements_refuses_every_importable_form_of_startup_code(tmp_path, hook):
+    for lines in ("COPY . .\nENV PYTHONPATH=.\n", "ENV PYTHONPATH=/app\nCOPY . .\n"):
+        with pytest.raises(DockerfileError, match=r":[45]: .*(PYTHONPATH|which a later pip, Python or uv may use)"):
+            _inputs(tmp_path, lines + _INSTALL, files=("requirements.txt", hook))
+
+
+def test_dockerfile_requirements_reads_a_pyc_only_in_pycache(tmp_path):
+    # Python doesn't import a module from __pycache__ without its source (PEP 3147).
+    files = ("requirements.txt", "__pycache__/sitecustomize.cpython-313.pyc")
+    assert _inputs(tmp_path, "COPY . .\nENV PYTHONPATH=.\n" + _INSTALL, files=files)[0] == [6]
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        # A zip on the path is imported from like a folder: what it holds isn't known.
+        "COPY deps.zip /opt/deps.zip\nENV PYTHONPATH=/opt/deps.zip\n",
+        "ENV PYTHONPATH=/opt/deps.zip\nCOPY deps.zip /opt/\n",
+        "COPY deps.zip ./\nENV PYTHONPATH=deps.zip\n",
+        "RUN curl -o /opt/deps.egg https://example.com/deps.egg\nENV PYTHONPATH=/opt/deps.egg\n",
+    ],
+)
+def test_dockerfile_requirements_refuses_a_zip_on_pythonpath(tmp_path, lines):
+    with pytest.raises(DockerfileError, match=r":[45]: this (COPY puts files in|line may write files into) /"):
+        _inputs(tmp_path, lines + _INSTALL, files=("requirements.txt", "deps.zip"))
+
+
 def test_requirements_file_messages_never_echo_a_credential(tmp_path):
     path = tmp_path / "requirements.txt"
     path.write_text("pkg @ https://u:s3cret-pw@files.example/pkg.tar.gz ; bad marker ===\n", encoding="utf-8")

@@ -342,7 +342,7 @@ copy changes the dependency set):
   Python's `lib/python3.X`, a `.pth` file, anything in a venv), and, **after 0.14.0**, a `COPY` from the build
   context that puts the same there (`COPY bin/pip /usr/local/bin/pip`, a pip, Python or uv on a folder `ENV PATH`
   adds, a `.pth` file or a package in `site-packages`, `~/.local`, and a `sitecustomize.py`, `usercustomize.py` or
-  a module pip imports in a folder on `ENV PYTHONPATH`; a folder copied over `/`, `/usr` and the like is looked at
+  a module pip imports in a folder on `ENV PYTHONPATH`, in any form Python imports (`.py`, a lone `.pyc`, `.pyw`, `.so`, `.pyd`, a package folder), or a zip or egg that is itself an entry; a folder copied over `/`, `/usr` and the like is looked at
   file by file). A folder on `PYTHONPATH`, the user site under `PYTHONUSERBASE` and `PYTHONHOME`, set by `ENV`,
   `ARG` or on the install's own `RUN`, count whichever comes first, the setting or the file; a relative entry is
   read against the folder pip runs in and an empty one (`/x:`, `:/x`) as that folder, and a value wheelgap can't

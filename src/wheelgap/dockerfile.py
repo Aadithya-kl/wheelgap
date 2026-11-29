@@ -1382,8 +1382,10 @@ _PIP_IMPORTS = frozenset(sys.stdlib_module_names) | {"pip", "setuptools", "pkg_r
 
 
 def _importable(name: str) -> bool:
-    """Whether a name in the working folder may be imported by `python -m pip` in place of the real module."""
-    return name.removesuffix(".py").split(".")[0] in _PIP_IMPORTS or name.endswith(".pth")
+    """Whether a name in the working folder may be imported by `python -m pip` in place of the real module: in any
+    form Python imports, NAME.py, .pyc (a lone .pyc is imported; one only in __pycache__ isn't), .pyw, .so or .pyd
+    with or without an ABI tag (NAME.cpython-313-x86_64-linux-gnu.so), or a package folder NAME."""
+    return name.split(".")[0] in _PIP_IMPORTS or name.endswith(".pth")
 
 
 def _over_image_python(dest: str) -> bool:
@@ -2749,7 +2751,7 @@ def _over_python(path: str, venvs: Mapping[str, object]) -> bool:
 def _startup_hook(name: str) -> bool:
     """Whether a file or folder named `name` in a folder on sys.path may run in a later pip: a module pip imports
     (_importable, .pth files among them) or the start-up hooks sitecustomize and usercustomize."""
-    return _importable(name) or name.removesuffix(".py") in ("sitecustomize", "usercustomize")
+    return _importable(name) or name.split(".")[0] in ("sitecustomize", "usercustomize")
 
 
 def _copied_files(copy: _Copy) -> Iterator[tuple[str, str]]:
@@ -2901,7 +2903,10 @@ def _python_path_problem(
                 if copy.foreign is not None:
                     hit = _within(copy.dest, {folder}) or _within(folder, {copy.dest})
                 elif name == "PYTHONPATH":
-                    hit = any(_startup_hook(entry) for entry in _landed_in(copy, folder))
+                    # A hook in the folder, or a file at the entry itself: a zip (.zip, .egg) Python imports from.
+                    hit = any(_startup_hook(entry) for entry in _landed_in(copy, folder)) or any(
+                        posixpath.join(at, entry) == folder for at, entry in _copied_files(copy)
+                    )
                 else:
                     hit = _copy_reaches(copy, folder)
                 if hit:
@@ -2921,7 +2926,7 @@ def _python_path_problem(
                     continue
                 path = posixpath.normpath(posixpath.join(cwd or "/", text))
                 at, base = posixpath.split(path)
-                if (name == "PYTHONPATH" and at == folder and _startup_hook(base)) or (
+                if (name == "PYTHONPATH" and ((at == folder and _startup_hook(base)) or path == folder)) or (
                     name != "PYTHONPATH" and _within(path, {folder})
                 ):
                     return (
