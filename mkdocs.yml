@@ -15,6 +15,8 @@ exclude_docs: |
 
 hooks:
   - docs/hooks/schema_reference.py
+  # extra_css and extra_javascript as name?v=<hash>, so a deploy never pairs new pages with an old cached stylesheet.
+  - docs/hooks/asset_versions.py
 
 # --strict turns these warnings into errors, so a broken link or #anchor fails the build.
 validation:
