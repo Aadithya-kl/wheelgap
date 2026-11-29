@@ -328,7 +328,7 @@ def _lock_kinds(fills: list[Fill]) -> list[str]:
     """The input kinds (other than uv.lock, scripts and pip's) of the fills, as their file labels, in order."""
     return list(
         dict.fromkeys(
-            f.source.label for f in fills if f.source.kind not in ("uv", "script") and f.source.kind not in PIP_KINDS
+            f.source.shown for f in fills if f.source.kind not in ("uv", "script") and f.source.kind not in PIP_KINDS
         )
     )
 
@@ -442,7 +442,7 @@ def project_snippet_lines(fills: list[Fill], source: Source, multi_py: bool) -> 
         ]
     where = "add this line to it" if source.kind == "requirements" else "add this line to a requirements file"
     return [
-        f"# {source.label} (pip): {where}, or pass it to pip install.",
+        f"# {source.shown} (pip): {where}, or pass it to pip install.",
         *about,
         f"# {PIP_CAVEAT}",
         f"--extra-index-url {INDEX}",

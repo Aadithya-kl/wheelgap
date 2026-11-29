@@ -638,10 +638,11 @@ def _key(entry: dict) -> str | None:
     return canonicalize_name(name) if isinstance(name, str) else None
 
 
-def constraint(cell: Cell) -> Constraint | None:
+def constraint(cell: Cell, shown: bool = True) -> Constraint | None:
     """The user's own constraint on an upgrade cell's package, only where wheelgap already reads one: a uv.lock's
     project requirements, or a ranged requirement in a requirements file, pyproject.toml, script or the command line.
-    None otherwise (a transitive dependency, a Poetry or PDM lock, ...): then nothing is said."""
+    None otherwise (a transitive dependency, a Poetry or PDM lock, ...): then nothing is said. The file is named as
+    the text names it (Source.shown), or with `shown` false as --json's sources labels the input."""
     pkg, source = cell.row.package, cell.source
     if cell.version is None:
         return None
@@ -650,14 +651,14 @@ def constraint(cell: Cell) -> Constraint | None:
         file = source.uv_pyproject.name if source.uv_pyproject is not None else "pyproject.toml"
     elif source.kind == "requirements" and (pinned := source.constraint_specs.get(pkg.key)):
         # pip applies the file's -c constraints too: one there holds the package back whatever its line says.
-        specs, file = sorted(pinned), source.label
+        specs, file = sorted(pinned), _name(source, shown)
         reqs_shown = [f"{pkg.name}{s}" for s in specs]
         return _judged(cell, specs, reqs_shown, file, "constraint")
     elif source.deps_paths is not None and (pkg.spec or pkg.written_spec) and source.kind in SPEC_KINDS:
         # --deps: a direct requirement's range, as its input writes it (a dependency's is never the user's own).
         if transitive(cell.row, cell.target, source):
             return None
-        specs, file = [pkg.written_spec or pkg.spec or ""], source.label
+        specs, file = [pkg.written_spec or pkg.spec or ""], _name(source, shown)
     elif pkg.spec and source.kind in SPEC_KINDS:
         written = pkg.written_spec
         try:
@@ -665,7 +666,7 @@ def constraint(cell: Cell) -> Constraint | None:
         except InvalidSpecifier:
             same = False
         # A requirements file names the file whose line it is: a -r include's, not the top file's (#826).
-        file = _origin_file(pkg.origin, source) if source.kind == "requirements" else source.label
+        file = _origin_file(pkg.origin, source, shown) if source.kind == "requirements" else _name(source, shown)
         specs = [written if same and written else pkg.spec]
     else:
         return None
@@ -675,13 +676,18 @@ def constraint(cell: Cell) -> Constraint | None:
     return _judged(cell, specs, [f"{pkg.name}{s}" for s in specs], file, "requirement")
 
 
-def _origin_file(origin: str | None, source: Source) -> str:
+def _name(source: Source, shown: bool = True) -> str:
+    return source.shown if shown else source.label
+
+
+def _origin_file(origin: str | None, source: Source, shown: bool = True) -> str:
     """The requirements file whose line it is, as the source's label names files: the top file is the label itself
     (a subfolder's is `svc/requirements.txt`), and an include's path, relative to the top file, sits in the label's
-    folder."""
+    folder. `shown`: the label the text uses (Source.shown), else --json's."""
+    label = _name(source, shown)
     if not origin or origin == "--deps" or (source.path is not None and origin == source.path.name):
-        return source.label  # the top file, or a --deps dependency, which has no line of its own
-    folder = posixpath.dirname(source.label)
+        return label  # the top file, or a --deps dependency, which has no line of its own
+    folder = posixpath.dirname(label)
     return posixpath.normpath(posixpath.join(folder, origin)) if folder else origin
 
 
@@ -881,7 +887,7 @@ def _cutoff_lines(cells: list[Cell], code: Callable[[str], str]) -> list[str]:
 def _how(source: Source, cells: list[Cell], code: Callable[[str], str] = _plain) -> list[str]:
     pins = _pins(cells)
     options = " ".join(f"--upgrade-package {p}" for p in pins)
-    label = code(source.label)
+    label = code(source.shown)
     kind = source.kind
     if kind == "uv":
         # Bare names: uv applies NAME==VERSION to every Python the lock covers, so a release whose Requires-Python
@@ -1252,7 +1258,7 @@ def _constraint_json(c: Constraint) -> dict[str, object]:
 def to_json(cell: Cell) -> dict[str, object]:
     """--json --fix: one gap cell's `fix`."""
     if cell.kind == UPGRADE:
-        c = constraint(cell)
+        c = constraint(cell, shown=False)  # `file` names the input as `sources` does; `how` is text, as printed
         return {
             "kind": UPGRADE,
             "version": cell.version,

@@ -344,6 +344,14 @@ class Source:
     # --deps: per target, the specifier each other package in the tree puts on each package, with that package's name,
     # for --fix to name the one that rules an upgrade out (#821).
     deps_imposed: dict[Target, dict[int, list[tuple[str, str]]]] | None = None
+    # --dockerfile-inputs: the file's path in the build context (reqs/requirements.txt), for the text the header and
+    # --fix show (#826); `label`, which --json's `sources` gives, stays the file's name.
+    shown_label: str | None = None
+
+    @property
+    def shown(self) -> str:
+        """The name the header, --markdown and --fix's advice give the input."""
+        return self.shown_label or self.label
 
     def cutoff_for(self, key: str) -> datetime | None:
         """The upload cutoff uv applies to this package: its exclude-newer-package entry, else exclude-newer."""
@@ -5036,13 +5044,19 @@ def load_inputs(
     requirements_constraints: Mapping[Path, tuple[Path, ...]] | None = None,
     file_kinds: Mapping[Path, str] | None = None,
     requirements_line_files: Mapping[Path, tuple[Path, ...]] | None = None,
+    label_root: Path | None = None,
 ) -> list[Source]:
     """Each input is a file, a directory (its input is found by load_directory) or a requirement like 'numpy==2.3.4'.
     `environment` picks the pixi.lock environment; with no pixi.lock input it's an error.
     `requirements_constraints` maps a requirements file among the inputs to the constraints files given beside it
     (--dockerfile-inputs: `pip install -r FILE -c CONSTRAINTS`), and `requirements_line_files` to all the -r files of
     its install line (`pip install -r a.txt -r b.txt`), whose options pip applies to each of them.
-    `file_kinds` overrides `file_kind()` for specific files (e.g. `pip install -r` files with any name)."""
+    `file_kinds` overrides `file_kind()` for specific files (e.g. `pip install -r` files with any name).
+
+    A file input is labelled by its name. With `label_root` (--dockerfile-inputs: the build context) it's shown by its
+    path there (reqs/requirements.txt), as the COPY line writes it (Source.shown_label). Inputs whose labels would be
+    the same (two requirements.txt in different folders) are labelled by their paths from the current folder instead
+    (#826)."""
     if environment == "":
         raise SourceError("--environment needs a name")
     sources: list[Source] = []
@@ -5055,7 +5069,11 @@ def load_inputs(
             constraints = requirements_constraints.get(p, ()) if requirements_constraints is not None else ()
             kind = file_kinds.get(p) if file_kinds is not None else None
             line_files = requirements_line_files.get(p, ()) if requirements_line_files is not None else ()
-            sources.append(load_file(p, environment, constraints, kind=kind, line_files=line_files))
+            source = load_file(p, environment, constraints, kind=kind, line_files=line_files)
+            if label_root is not None and (inside := _relative_label(p, label_root)) is not None:
+                if inside != ".." and not inside.startswith("../"):  # COPY reads only files in the build context
+                    source.shown_label = inside
+            sources.append(source)
         elif "/" in item or item.endswith((".lock", ".txt", ".toml", ".json", ".in", ".yml", ".yaml")):
             raise SourceError(f"{item}: no such file")
         else:
@@ -5065,7 +5083,23 @@ def load_inputs(
         sources.append(adhoc)
     if environment is not None and not any(s.kind == "pixi" for s in sources):
         raise SourceError("--environment applies to pixi.lock inputs only")
+    seen: dict[str, int] = {}
+    for s in sources:
+        if s.path is not None:
+            seen[s.label] = seen.get(s.label, 0) + 1
+    for s in sources:
+        if s.path is not None and seen[s.label] > 1:
+            s.label = _relative_label(s.path, Path.cwd()) or s.path.absolute().as_posix()
     return sources
+
+
+def _relative_label(path: Path, root: Path) -> str | None:
+    """`path` from `root` (../ when it's outside it), with forward slashes, as a label; None on another Windows
+    drive, where no relative path exists."""
+    try:
+        return Path(os.path.relpath(path.absolute(), root.absolute())).as_posix()
+    except ValueError:
+        return None
 
 
 # A pixi environment often has 100+ conda packages: past this many, text and Markdown count them (--json lists them).

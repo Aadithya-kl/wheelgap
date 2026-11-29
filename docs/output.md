@@ -553,7 +553,7 @@ With [`--dockerfile-inputs`](cli.md#dockerfile-inputs), the top-level `dockerfil
 entry per requirements file, in the order of `sources`: the `dockerfile` path as it was given, the `line` its `RUN`
 starts on (counted from 1; the first `RUN` that installs the file, if several do), and the `file` path relative to
 the build context, with `/` on every OS (`reqs/base.txt`), as the Dockerfile's `COPY` names it; `sources` gives its
-name only. `constraints` lists the `-c` files of that `RUN` line and `includes` the files `file` includes with `-r` or `-c`, at
+name only, while the header and `--fix`'s advice (`how`) name it by that path. `constraints` lists the `-c` files of that `RUN` line and `includes` the files `file` includes with `-r` or `-c`, at
 any depth, both as `file` is written and empty when there are none; what a constraints file itself
 includes is in the note only. The key is absent without the flag.
 
@@ -562,7 +562,8 @@ one entry per directory: the `directory` as it was given, the `file` relative to
 (`backend/requirements.txt`), the `reason` (`lockfile`: a lockfile or `requirements.txt` at the root, found by its
 name; `pyproject`: the root's `pyproject.toml`; `requirements`: the root's only requirements file under another name;
 `subfolder`: the only input below the root, which `sources` then names by the same relative path, as in
-`scripts/requirements.txt`, where every other input has its file name only) and `empty`, the files that come first in the search but had nothing to
+`scripts/requirements.txt`, where every other input has its file name only, unless two inputs share one: then
+each of those is named by its path from the current folder, as in `api/requirements.txt`) and `empty`, the files that come first in the search but had nothing to
 check, each with its `file` and `why` (`[]` in the usual case), and `other_requirements`: with the reason
 `pyproject`, the root's requirements files under other names, which weren't read, each with its `file` and
 `compiled`, whether it looks like `pip-compile`, `uv pip compile` or `uv export` output that pins everything (a hint
