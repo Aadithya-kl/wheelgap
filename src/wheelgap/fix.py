@@ -638,10 +638,11 @@ def _key(entry: dict) -> str | None:
     return canonicalize_name(name) if isinstance(name, str) else None
 
 
-def constraint(cell: Cell) -> Constraint | None:
+def constraint(cell: Cell, shown: bool = True) -> Constraint | None:
     """The user's own constraint on an upgrade cell's package, only where wheelgap already reads one: a uv.lock's
     project requirements, or a ranged requirement in a requirements file, pyproject.toml, script or the command line.
-    None otherwise (a transitive dependency, a Poetry or PDM lock, ...): then nothing is said."""
+    None otherwise (a transitive dependency, a Poetry or PDM lock, ...): then nothing is said. The file is named as
+    the text names it (Source.shown), or with `shown` false as --json's sources labels the input."""
     pkg, source = cell.row.package, cell.source
     if cell.version is None:
         return None
@@ -650,14 +651,14 @@ def constraint(cell: Cell) -> Constraint | None:
         file = source.uv_pyproject.name if source.uv_pyproject is not None else "pyproject.toml"
     elif source.kind == "requirements" and (pinned := source.constraint_specs.get(pkg.key)):
         # pip applies the file's -c constraints too: one there holds the package back whatever its line says.
-        specs, file = sorted(pinned), source.label
+        specs, file = sorted(pinned), _name(source, shown)
         reqs_shown = [f"{pkg.name}{s}" for s in specs]
         return _judged(cell, specs, reqs_shown, file, "constraint")
     elif source.deps_paths is not None and (pkg.spec or pkg.written_spec) and source.kind in SPEC_KINDS:
         # --deps: a direct requirement's range, as its input writes it (a dependency's is never the user's own).
         if transitive(cell.row, cell.target, source):
             return None
-        specs, file = [pkg.written_spec or pkg.spec or ""], source.label
+        specs, file = [pkg.written_spec or pkg.spec or ""], _name(source, shown)
     elif pkg.spec and source.kind in SPEC_KINDS:
         written = pkg.written_spec
         try:
@@ -665,7 +666,7 @@ def constraint(cell: Cell) -> Constraint | None:
         except InvalidSpecifier:
             same = False
         # A requirements file names the file whose line it is: a -r include's, not the top file's (#826).
-        file = _origin_file(pkg.origin, source) if source.kind == "requirements" else source.label
+        file = _origin_file(pkg.origin, source, shown) if source.kind == "requirements" else _name(source, shown)
         specs = [written if same and written else pkg.spec]
     else:
         return None
@@ -675,13 +676,18 @@ def constraint(cell: Cell) -> Constraint | None:
     return _judged(cell, specs, [f"{pkg.name}{s}" for s in specs], file, "requirement")
 
 
-def _origin_file(origin: str | None, source: Source) -> str:
+def _name(source: Source, shown: bool = True) -> str:
+    return source.shown if shown else source.label
+
+
+def _origin_file(origin: str | None, source: Source, shown: bool = True) -> str:
     """The requirements file whose line it is, as the source's label names files: the top file is the label itself
     (a subfolder's is `svc/requirements.txt`), and an include's path, relative to the top file, sits in the label's
-    folder."""
+    folder. `shown`: the label the text uses (Source.shown), else --json's."""
+    label = _name(source, shown)
     if not origin or origin == "--deps" or (source.path is not None and origin == source.path.name):
-        return source.label  # the top file, or a --deps dependency, which has no line of its own
-    folder = posixpath.dirname(source.label)
+        return label  # the top file, or a --deps dependency, which has no line of its own
+    folder = posixpath.dirname(label)
     return posixpath.normpath(posixpath.join(folder, origin)) if folder else origin
 
 
@@ -881,7 +887,7 @@ def _cutoff_lines(cells: list[Cell], code: Callable[[str], str]) -> list[str]:
 def _how(source: Source, cells: list[Cell], code: Callable[[str], str] = _plain) -> list[str]:
     pins = _pins(cells)
     options = " ".join(f"--upgrade-package {p}" for p in pins)
-    label = code(source.label)
+    label = code(source.shown)
     kind = source.kind
     if kind == "uv":
         # Bare names: uv applies NAME==VERSION to every Python the lock covers, so a release whose Requires-Python
@@ -1047,6 +1053,15 @@ def _reason(reason: str, cs: list[Cell], multi_py: bool) -> str:
     return text
 
 
+def fork_try(name: str, source: Source) -> tuple[str, str | None]:
+    """A UV_MAY_FORK cell's command to try, and the folder to run it in ("." for the current one; None for a script's
+    lock, whose command names the script)."""
+    if source.uv_script is not None:  # the script's own lock: uv lock without --script relocks a project
+        return f"uv lock --script {source.uv_script} --upgrade-package {name}", None
+    folder = str(source.uv_pyproject.parent) if source.uv_pyproject is not None else "."
+    return f"uv lock --upgrade-package {name}", folder
+
+
 def _none_line(name: str, pinned: str, cs: list[Cell], multi_py: bool, ask: str | None, code: Callable) -> str:
     reasons = "; ".join(
         _reason(reason, [c for c in cs if c.reason == reason], multi_py)
@@ -1061,14 +1076,8 @@ def _none_line(name: str, pinned: str, cs: list[Cell], multi_py: bool, ask: str 
         )
         return line + (f" at {ask}" if ask else "")
     if forked := [c for c in cs if c.reason == UV_MAY_FORK]:
-        source = forked[0].source
-        if source.uv_script is not None:  # the script's own lock: uv lock without --script relocks a project
-            command = f"uv lock --script {source.uv_script} --upgrade-package {name}"
-            where = ""
-        else:
-            command = f"uv lock --upgrade-package {name}"
-            folder = str(source.uv_pyproject.parent) if source.uv_pyproject is not None else "."
-            where = " in the project folder" if folder == "." else f" in {code(folder)}"
+        command, folder = fork_try(name, forked[0].source)
+        where = "" if folder is None else " in the project folder" if folder == "." else f" in {code(folder)}"
         line += f"; uv may fork {code(name)} per Python: try {code(command)}{where} and run wheelgap again"
     # Asking upstream helps only where no release has the wheel, not for a wheel dropped elsewhere or --no-binary.
     return line + (f"; ask for a wheel: {ask}" if ask and any(c.reason == NO_NEWER for c in cs) else "")
@@ -1242,10 +1251,14 @@ def _gap_wheel_json(fill: gapwheels.Fill) -> dict[str, object]:
     return {"wheel": fill.wheel.wheel, "url": fill.wheel.url, "sha256": fill.wheel.sha256, "unofficial": True}
 
 
+def _constraint_json(c: Constraint) -> dict[str, object]:
+    return {"file": c.file, "requirements": list(c.requirements), "allows": c.allows, "via": c.via}
+
+
 def to_json(cell: Cell) -> dict[str, object]:
     """--json --fix: one gap cell's `fix`."""
     if cell.kind == UPGRADE:
-        c = constraint(cell)
+        c = constraint(cell, shown=False)  # `file` names the input as `sources` does; `how` is text, as printed
         return {
             "kind": UPGRADE,
             "version": cell.version,
@@ -1260,19 +1273,32 @@ def to_json(cell: Cell) -> dict[str, object]:
                 "move_past": describe(cell.cutoff[1]),
             },
             "how": " ".join(how(cell.source, [cell])),
-            "constraint": None
-            if c is None
-            else {"file": c.file, "requirements": list(c.requirements), "allows": c.allows, "via": c.via},
+            "constraint": None if c is None else _constraint_json(c),
             "gap_wheel": None if cell.fill is None else _gap_wheel_json(cell.fill),
         }
     if cell.kind == GAP_WHEEL and cell.fill is not None:
         return {"kind": GAP_WHEEL, **_gap_wheel_json(cell.fill)}
-    return {
+    out: dict[str, object] = {
         "kind": NONE,
         "reason": cell.reason,
         "abi3_only": cell.abi3_only,
         "build_packages": None if cell.build is None else build_json(cell.build),
     }
+    if cell.reason in (LOSES, UV_MAY_FORK):  # what the text's no-fix line says too (#827)
+        # Labelled as the row's results are: with the Python when the run checks more than one.
+        multi_py = len({t.python for t in cell.row.results}) > 1
+        out["drops"] = (
+            None
+            if cell.drops is None
+            else {
+                "version": cell.drops[0],
+                "targets": list(dict.fromkeys(t.label(multi_py) for t in cell.drops[1])),
+            }
+        )
+        out["blocked"] = None if cell.blocked is None else _constraint_json(cell.blocked)
+        if cell.reason == UV_MAY_FORK:
+            out["try"], out["try_in"] = fork_try(cell.row.package.name, cell.source)
+    return out
 
 
 def build_json(packages: SystemPackages) -> dict[str, object]:

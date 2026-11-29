@@ -294,7 +294,8 @@ No arguments.
 [gap wheel index](https://wheelgap.github.io/wheels/) fills, as `--json --fix` does. The result then has:
 
 - `gap_wheels`: one entry per filled gap cell, with `name`, `version`, `target` (labelled like `results`, e.g.
-  `"3.14 win-arm64"`), `wheel`, `url` and `sha256`. It's `[]` when no gap wheel fits, and `notes` says why;
+  `"3.14 win-arm64"`), `wheel`, `url`, `sha256`, `unofficial` (always `true`) and `fallback` (`true` when an upgrade
+  fixes that cell too). It's `[]` when no gap wheel fits, and `notes` says why;
 - `gap_wheel_index`: the index to install from (`https://wheelgap.github.io/wheels/simple/`);
 - `gap_wheel_about`: the page on how the wheels are built and checked;
 - each entry of `gaps` gets `fix`, by target (labelled like `results`): its way out, as

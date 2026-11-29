@@ -182,8 +182,9 @@ def fillable(
     return fills
 
 
-def to_json(fills: list[Fill], multi_py: bool) -> list[dict]:
-    """--json's gap_wheels: one entry per filled cell."""
+def to_json(fills: list[Fill], multi_py: bool, fallback: Collection[tuple[int, Target]] = frozenset()) -> list[dict]:
+    """--json's gap_wheels: one entry per filled cell. `fallback` (fix.alternatives): the (id(row), target) of the
+    cells an official upgrade fixes too, whose gap wheel is only for when the package can't be upgraded (#827)."""
     return [
         {
             "name": f.row.package.name,
@@ -192,6 +193,8 @@ def to_json(fills: list[Fill], multi_py: bool) -> list[dict]:
             "wheel": f.wheel.wheel,
             "url": f.wheel.url,
             "sha256": f.wheel.sha256,
+            "unofficial": True,
+            "fallback": (id(f.row), f.target) in fallback,
         }
         for f in fills
     ]
@@ -325,7 +328,7 @@ def _lock_kinds(fills: list[Fill]) -> list[str]:
     """The input kinds (other than uv.lock, scripts and pip's) of the fills, as their file labels, in order."""
     return list(
         dict.fromkeys(
-            f.source.label for f in fills if f.source.kind not in ("uv", "script") and f.source.kind not in PIP_KINDS
+            f.source.shown for f in fills if f.source.kind not in ("uv", "script") and f.source.kind not in PIP_KINDS
         )
     )
 
@@ -439,7 +442,7 @@ def project_snippet_lines(fills: list[Fill], source: Source, multi_py: bool) -> 
         ]
     where = "add this line to it" if source.kind == "requirements" else "add this line to a requirements file"
     return [
-        f"# {source.label} (pip): {where}, or pass it to pip install.",
+        f"# {source.shown} (pip): {where}, or pass it to pip install.",
         *about,
         f"# {PIP_CAVEAT}",
         f"--extra-index-url {INDEX}",

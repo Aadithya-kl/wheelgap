@@ -1173,7 +1173,7 @@ def report_json(
     if blocking is not None:
         report["blocking_newer_python"] = blocking.names
     if gap_wheels is not None:  # --fix: one entry per gap cell a wheel on the gap wheel index fills
-        report["gap_wheels"] = gapwheels.to_json(gap_wheels, multi_py)
+        report["gap_wheels"] = gapwheels.to_json(gap_wheels, multi_py, fix.alternatives(fix_cells or []))
     if fix_cells is not None:  # --fix: how many gap cells an upgrade, a gap wheel or nothing fixes
         report["fix_summary"] = fix.counts(fix_cells)
     if dockerfile_inputs is not None:
@@ -2699,7 +2699,8 @@ def _main(argv: list[str], project: Path | None = None) -> int:
                         requirements_constraints=docker_constraints,
                         file_kinds=docker_kinds,
                         requirements_line_files=docker_line_files,
-                        # Each file is named by its path in the build context, as its COPY line writes it (#826).
+                        # The header and --fix name each file by its path in the build context, as its COPY line
+                        # writes it (#826); --json's sources keeps the file's name.
                         label_root=Path(args.dockerfile_context or Path(args.dockerfile).parent),
                     )
                     if args.inputs
@@ -3212,7 +3213,7 @@ def _main(argv: list[str], project: Path | None = None) -> int:
     source_labels = [s.label for s in sources]
     install_sites = {path: f"{args.dockerfile}:{line}" for line, path in installs}
     display_labels = [
-        f"{source.label} ({install_sites[source.path]})" if source.path in install_sites else source.label
+        f"{source.shown} ({install_sites[source.path]})" if source.path in install_sites else source.shown
         for source in sources
     ]
     row_notes: RowNotes = {}

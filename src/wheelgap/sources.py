@@ -344,6 +344,14 @@ class Source:
     # --deps: per target, the specifier each other package in the tree puts on each package, with that package's name,
     # for --fix to name the one that rules an upgrade out (#821).
     deps_imposed: dict[Target, dict[int, list[tuple[str, str]]]] | None = None
+    # --dockerfile-inputs: the file's path in the build context (reqs/requirements.txt), for the text the header and
+    # --fix show (#826); `label`, which --json's `sources` gives, stays the file's name.
+    shown_label: str | None = None
+
+    @property
+    def shown(self) -> str:
+        """The name the header, --markdown and --fix's advice give the input."""
+        return self.shown_label or self.label
 
     def cutoff_for(self, key: str) -> datetime | None:
         """The upload cutoff uv applies to this package: its exclude-newer-package entry, else exclude-newer."""
@@ -5045,9 +5053,10 @@ def load_inputs(
     its install line (`pip install -r a.txt -r b.txt`), whose options pip applies to each of them.
     `file_kinds` overrides `file_kind()` for specific files (e.g. `pip install -r` files with any name).
 
-    A file input is labelled by its name, or with `label_root` (--dockerfile-inputs: the build context) by its path
-    there (reqs/requirements.txt), as the COPY line writes it. Inputs whose labels would be the same (two
-    requirements.txt in different folders) are labelled by their paths from the current folder instead (#826)."""
+    A file input is labelled by its name. With `label_root` (--dockerfile-inputs: the build context) it's shown by its
+    path there (reqs/requirements.txt), as the COPY line writes it (Source.shown_label). Inputs whose labels would be
+    the same (two requirements.txt in different folders) are labelled by their paths from the current folder instead
+    (#826)."""
     if environment == "":
         raise SourceError("--environment needs a name")
     sources: list[Source] = []
@@ -5063,7 +5072,7 @@ def load_inputs(
             source = load_file(p, environment, constraints, kind=kind, line_files=line_files)
             if label_root is not None and (inside := _relative_label(p, label_root)) is not None:
                 if inside != ".." and not inside.startswith("../"):  # COPY reads only files in the build context
-                    source.label = inside
+                    source.shown_label = inside
             sources.append(source)
         elif "/" in item or item.endswith((".lock", ".txt", ".toml", ".json", ".in", ".yml", ".yaml")):
             raise SourceError(f"{item}: no such file")
