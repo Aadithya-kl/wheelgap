@@ -16,7 +16,7 @@
 Point it at your lockfile and the platforms you ship to (ARM servers, Alpine images, Windows on ARM, Python 3.15, free-threaded 3.14t). It tells you which packages pip or uv will have to compile from source, and which can't be installed at all. With `--fix` it says how to close each gap: first the upgrade to an official release that has the wheel, with the command for your lockfile; then, only where you can't upgrade, an unofficial wheel from wheelgap's [gap wheel index](https://wheelgap.github.io/wheels/). Seeing `Failed building wheel` on Alpine or ARM? [Start here](https://wheelgap.github.io/wheelgap/failed-building-wheel/).
 
 ```console
-$ uvx wheelgap requirements.txt -p 3.15 -t linux-x86_64,win-amd64 --fix
+$ uvx wheelgap@latest requirements.txt -p 3.15 -t linux-x86_64,win-amd64 --fix
 wheelgap 0.14.0 · requirements.txt · 3 packages · Python 3.15
 
 package     version  linux-x86_64  win-amd64
@@ -59,8 +59,10 @@ New to this? The [Python 3.15 readiness how-to](https://wheelgap.github.io/wheel
 With [uv](https://docs.astral.sh/uv/):
 
 ```bash
-uvx wheelgap
+uvx wheelgap@latest
 ```
+
+`@latest` makes uv fetch the newest release; plain `uvx wheelgap` can run an older copy it cached before.
 
 Or with pipx:
 
@@ -180,14 +182,33 @@ Python versions take a trailing `t` for free-threaded builds (`3.14t`). `--glibc
 
 ## In CI (GitHub Action)
 
+Copy this workflow as it is; it works in public and private repositories:
+
 ```yaml
-- uses: actions/checkout@v7
-- uses: wheelgap/wheelgap@v0.14.0
-  with:
-    args: uv.lock -p 3.13 -t linux-x86_64,linux-aarch64
+# .github/workflows/wheelgap.yml
+name: wheelgap
+on: pull_request
+permissions:
+  contents: read
+  pull-requests: write  # for the comment only
+jobs:
+  wheels:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # the base branch's lockfile is read from git
+          persist-credentials: false
+      - uses: wheelgap/wheelgap@v0.14.0
+        with:
+          args: uv.lock -p 3.13 -t linux-x86_64,linux-aarch64  # your lockfile, Pythons and platforms
+          compare-to: base  # fail only on gaps this pull request adds or makes worse
+          comment: true  # one comment when something got worse, edited on later pushes
 ```
 
-The job fails when a dependency would build from source on a target you ship, for example when a dependency bump drops ARM wheels. The gap table also goes to the run's summary page (set `summary: false` to turn that off). `compare-to: base` fails only when a pull request makes the lockfile worse, and `comment: true` posts the result on the pull request ([details and permissions](https://wheelgap.github.io/wheelgap/ci/#compare-to)). **After 0.14.0**, that's a low-noise gate for Renovate and Dependabot bumps: it fails only on a new or worse gap, and its one comment, edited on each push, gives each gap's fix as `--fix` would (the upgrade that has the wheel and what to run, else an unofficial gap wheel), then says resolved once a push fixes it ([the gate](https://wheelgap.github.io/wheelgap/ci/#pr-gate)). For a release workflow, `dist: dist` runs `--dist` on the files about to be uploaded and fails when the release drops a platform's wheels. [CI](https://wheelgap.github.io/wheelgap/ci/) covers the Action, `--markdown`, `--junit`, `--sarif` and `--gitlab-code-quality` for GitLab merge request findings.
+A pull request fails only when it adds a package with a gap or makes one worse (a wheel that becomes a source build), for example a dependency bump that drops ARM wheels. Gaps your main branch already has don't fail anything, so there's nothing to `--ignore`: only the new or worse ones are listed on the run's summary page, and `comment: true` posts them on the pull request once, then edits that comment ([details and permissions](https://wheelgap.github.io/wheelgap/ci/#compare-to)). A pull request that changes nothing it checks passes with no comment. For a summary-only gate, drop `comment: true` and `pull-requests: write`. **After 0.14.0**, that's a low-noise gate for Renovate and Dependabot bumps: it fails only on a new or worse gap, and its one comment, edited on each push, gives each gap's fix as `--fix` would (the upgrade that has the wheel and what to run, else an unofficial gap wheel), then says resolved once a push fixes it ([the gate](https://wheelgap.github.io/wheelgap/ci/#pr-gate)).
+
+To check the whole lockfile instead, leave out `compare-to` and `comment` (and add `push` to `on:` to check your main branch too): the job then fails on every gap on a target you ship, and the gap table goes to the summary page (set `summary: false` to turn that off). For a release workflow, `dist: dist` runs `--dist` on the files about to be uploaded and fails when the release drops a platform's wheels. [CI](https://wheelgap.github.io/wheelgap/ci/) covers the Action, `--markdown`, `--junit`, `--sarif` and `--gitlab-code-quality` for GitLab merge request findings.
 
 ## With pre-commit
 

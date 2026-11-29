@@ -134,6 +134,11 @@ it at that ref, if any), so its format is detected and read as usual. `PATH` is 
   has a gap;
 - `direct` (on `worse` and `new` entries, only when known): per target label, the direct dependencies that bring the
   package in; absent for a direct dependency or an input without a dependency graph;
+- `file` and `line` (on `worse` and `new` entries, **after 0.14.0**): where the package is written in NEW, as
+  [`--github-annotations`](cli.md#github-annotations) finds it, when every entry of the name is on that one line:
+  `file` relative to NEW's folder with forward slashes (NEW's own name, or a requirements file it includes with
+  `-r`), and the 1-based `line` in it. Both are absent otherwise, and when NEW is git's `REF:PATH`. The Action's
+  `compare-to` puts its annotation there;
 - `unchecked`: the names of packages that were `unknown` on both sides of a target at the same version, so neither
   side could be checked there;
 - `not_compared` (**after 0.14.0**): the targets left out because either lockfile's `requires-python` (or a

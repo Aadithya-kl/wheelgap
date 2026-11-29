@@ -316,20 +316,118 @@ def test_marker_names_the_lockfile_and_cant_close_the_comment():
     assert ac.marker('x -->y"\\') == "<!-- wheelgap-compare lockfile=x%20%2D%2D%3Ey%22%5C -->"
 
 
-def test_main_writes_the_report_and_comment_and_logs_only_counts(fake_pypi, capsys, tmp_path):
+def test_main_writes_the_report_and_comment_and_logs_counts_and_annotations(fake_pypi, capsys, tmp_path, monkeypatch):
     code, data = fixture_diff(fake_pypi, capsys)
     (tmp_path / "diff.json").write_text(json.dumps(data), encoding="utf-8")
     md, payload = tmp_path / "report.md", tmp_path / "comment.json"
     argv = ["report", "--diff-json", str(tmp_path / "diff.json"), "--exit-code", str(code), "--lockfile", "uv.lock"]
     argv += ["--base", "1a2b3c4", "--base-branch", "--head", "9f8e7d6" * 5 + "abcdef12345"[:5]]
     argv += ["--markdown", str(md), "--payload", str(payload)]
+    monkeypatch.setenv("GITHUB_WORKSPACE", str(ROOT))
     assert ac.main(argv) == 1
-    log = capsys.readouterr().out
-    assert log == "wheelgap: 1 package got worse, 1 new package has gaps. The job summary has the details.\n"
+    assert capsys.readouterr().out.splitlines() == [
+        "wheelgap: 1 package got worse, 1 new package has gaps. The job summary has the details.",
+        # As the plain check's annotations: on the package's line (`name = "armlib"` in head/uv.lock), naming it.
+        "::error file=uv.lock,line=18,title=armlib 1.4.0 -> 1.5.0%3A builds from source::armlib 1.4.0 -> 1.5.0 got "
+        "worse in this change: it now builds from source on musl-aarch64. The job summary has the details.",
+        "::error file=uv.lock,line=29,title=nativeext 0.3%3A builds from source::nativeext 0.3 is new in this change "
+        "and builds from source on linux-x86_64, musl-aarch64. The job summary has the details.",
+    ]
     report = md.read_text(encoding="utf-8")
     assert "<code>armlib</code>" in report and " at <code>9f8e7d6</code> " in report
     body = json.loads(payload.read_text(encoding="utf-8"))["body"]
     assert body == f"{ac.marker('uv.lock')}\n{report}"
+
+
+def test_escaping_matches_github_annotations():
+    from wheelgap import github
+
+    for text in ["a%b\r\nc", "x:y,z", "%0A::error::x"]:
+        assert ac.escape_data(text) == github.escape_data(text)
+        assert ac.escape_property(text) == github.escape_property(text)
+    for status, words in github.GAP_WORDS.items():
+        assert ac.GAP_WORDS[status.value] == words
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["evil\n::error::pwned", "a%0A::warning::x", "x ##[error]y", "pkg\r::add-mask::z", "@octocat", "a" * 101],
+)
+def test_an_annotation_never_prints_untrusted_text(name):
+    entry = worse_entry(name=name) | {"file": "uv.lock", "line": 3}
+    entry["new_versions"] = ["2.0\n::error::v"]
+    (line,) = ac.annotations(diff_report(worse=[entry]), "uv.lock")
+    assert "\n" not in line and "\r" not in line and "##[" not in line and "@" not in line
+    assert line.count("::") == 2 and "pwned" not in line and "mask" not in line
+    assert line.endswith(
+        "::A package got worse in this change: it now builds from source on linux-x86_64. "
+        "The job summary has the details."
+    )
+
+
+@pytest.mark.parametrize(
+    "where",
+    [{"line": "3"}, {"line": True}, {"line": 0}, {"line": -1}, {"line": 2.5}, {}, {"line": 3}, {"file": "uv.lock"}]
+    + [{"file": f, "line": 3} for f in (3, "", "a\0b", "../outside.txt", "/etc/requirements.txt")],
+)
+def test_an_annotation_without_a_certain_line_names_the_file(where, monkeypatch):
+    monkeypatch.setenv("GITHUB_WORKSPACE", str(ROOT))
+    entry = new_entry() | where
+    (shown,) = ac.annotations(diff_report(new=[entry]), "uv.lock")
+    assert shown.startswith("::error file=uv.lock,title=nativeext 0.3%3A builds from source::")
+
+
+def test_an_annotation_goes_on_the_reported_files_line(monkeypatch):
+    monkeypatch.setenv("GITHUB_WORKSPACE", str(ROOT))
+    entry = new_entry() | {"file": "common/inc.txt", "line": 8}  # a -r include, relative to the lockfile's folder
+    (shown,) = ac.annotations(diff_report(new=[entry]), "app/requirements.txt")
+    assert shown.startswith("::error file=app/common/inc.txt,line=8,title=nativeext 0.3%3A builds from source::")
+    (shown,) = ac.annotations(diff_report(new=[entry | {"file": "../shared/inc.txt"}]), "app/requirements.txt")
+    assert shown.startswith("::error file=shared/inc.txt,line=8,")
+
+
+def test_an_annotation_outside_the_workspace_has_no_file(monkeypatch, tmp_path):
+    monkeypatch.setenv("GITHUB_WORKSPACE", str(tmp_path / "elsewhere"))
+    (shown,) = ac.annotations(diff_report(new=[new_entry() | {"file": "uv.lock", "line": 3}]), "uv.lock")
+    assert shown.startswith("::error title=nativeext 0.3%3A builds from source::nativeext 0.3 is new")
+
+
+def test_annotations_group_targets_by_status_and_name_an_upgrade():
+    entry = worse_entry()
+    entry["targets"] = {
+        "linux-x86_64": {"old_status": "wheel", "new_status": "source", "fix": {"kind": "upgrade", "version": "2.1"}},
+        "win-arm64": {"old_status": "wheel", "new_status": "missing", "fix": {"kind": "upgrade", "version": "2.1"}},
+        "3.14t linux-x86_64": {"old_status": "wheel", "new_status": "skipped", "new_skip_reason": "git"},
+    }
+    (shown,) = ac.annotations(diff_report(worse=[entry]), "uv.lock")
+    assert shown.endswith(
+        "::armlib 1.0 -> 2.0 got worse in this change: it now can't install on win-arm64; builds from source on "
+        "linux-x86_64; isn't checked on 3.14t linux-x86_64. The job summary has the details."
+    )
+    assert "title=armlib 1.0 -> 2.0%3A can't install::" in shown
+    del entry["targets"]["3.14t linux-x86_64"]
+    (shown,) = ac.annotations(diff_report(worse=[entry]), "uv.lock")
+    assert shown.endswith("on linux-x86_64. Upgrading to 2.1 fixes it: the job summary says how.")
+
+
+def test_annotations_stop_at_githubs_limit():
+    shown = ac.annotations(
+        diff_report(worse=[worse_entry(f"w{i}") for i in range(6)], new=[new_entry(f"n{i}") for i in range(6)]),
+        "uv.lock",
+    )
+    assert len(shown) == ac.ANNOTATION_LIMIT
+    assert "::w0 1.0 -> 2.0 got worse" in shown[0] and "::n2 0.3 is new" in shown[8]
+    assert shown[-1] == (
+        "::error title=wheelgap: 3 more packages got worse or are new with gaps::3 more packages got worse or are new "
+        "with gaps; the job summary lists them all."
+    ).replace("title=wheelgap: ", "title=wheelgap%3A ")
+
+
+def test_nothing_worse_has_no_annotations(tmp_path, capsys):
+    (tmp_path / "diff.json").write_text(json.dumps(diff_report()), encoding="utf-8")
+    argv = ["report", "--diff-json", str(tmp_path / "diff.json"), "--exit-code", "0", "--lockfile", "uv.lock"]
+    assert ac.main([*argv, "--markdown", str(tmp_path / "r.md")]) == 0
+    assert capsys.readouterr().out == "wheelgap: Nothing got worse. The job summary has the details.\n"
 
 
 def test_head_must_be_a_commit(tmp_path, capsys):

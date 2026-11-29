@@ -47,7 +47,7 @@ from pathlib import Path
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import InvalidName, canonicalize_name
 
-from . import __version__, fix, gapwheels, origin, suggest
+from . import __version__, fix, gapwheels, github, origin, suggest
 from .api import Result, _check_lockfile, check_packages, explain_issues_urls, make_targets, running_python
 from .check import (
     CELL,
@@ -446,6 +446,28 @@ def json_report(report: Report, targets: list[Target], fixes: Fixes | None = Non
     return json.dumps(out, indent=2)
 
 
+def add_lines(report: Report, rows: list[Row], source: Source) -> None:
+    """Add `file` and `line` to each entry of `worse` and `new`: where the package is written, as
+    --github-annotations finds it (github.Locator), when every entry of the name is on that one line. `file` is
+    relative to the new lockfile's folder, with forward slashes: the lockfile's own name, or a requirements file it
+    includes with -r. The Action's compare-to annotates that line."""
+    if source.path is None:
+        return
+    folder = source.path.parent
+    locator = github.Locator([source])
+    for entry in report.worse + report.new:
+        key = canonicalize_name(entry["name"])
+        found = {locator.locate(r.package) for r in rows if r.package.key == key}
+        if len(found) != 1 or (location := found.pop()) is None or location[1] is None:
+            continue
+        try:
+            file = Path(os.path.relpath(location[0], folder)).as_posix()
+        except ValueError:  # another drive on Windows
+            continue
+        entry["file"] = file
+        entry["line"] = location[1]
+
+
 def add_comment_suggestions(report: Report, rows: list[Row], sources: list[Source], targets: list[Target]) -> None:
     """Add the check's release suggestions for worsened wheels, using the actual head lockfile's provenance."""
     if not report.worse or origin.other_index() is not None:
@@ -808,6 +830,7 @@ def _main(argv: list[str] | None, prog: str) -> int:
         )
         if next_note := next_python_note(pythons or []):
             print(f"wheelgap: note: {next_note}", file=sys.stderr)
+        new_file: Source | None = None  # the new side's source, when it's a file on disk (not git's REF:PATH)
         sides = []
         sources = []
         rows: list[Row] = []
@@ -873,6 +896,8 @@ def _main(argv: list[str] | None, prog: str) -> int:
                     add_skipped(packages, source, targets)
                     sides.append(packages)
                     sources.append(source)
+                if checked and read[1][1] is None:
+                    new_file = sources[1]
     except Exception as e:  # unknown targets, unreadable or malformed lockfiles, a REF:PATH git can't read
         # The main command prints these two without the exception's name, and their text is written for people.
         prefix = "" if isinstance(e, (SourceError, TargetError)) else f"{type(e).__name__}: "
@@ -892,6 +917,11 @@ def _main(argv: list[str] | None, prog: str) -> int:
                 for side in entry["targets"].values():
                     side.pop("fix", None)
     if args.json:
+        if new_file is not None:
+            try:
+                add_lines(report, rows, new_file)
+            except Exception:
+                pass  # a line only places an annotation: it must not change the comparison's report or exit code
         # The comment's release hints say what the Fix column already does, so they're only for a run without --fix.
         if os.environ.get("_WHEELGAP_ACTION_SUGGEST") == "1" and fixes is None:
             try:

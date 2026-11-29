@@ -24,19 +24,27 @@ doesn't import wheelgap.
 - `log` copies wheelgap's stderr to stdout with anything the Actions runner would run as a workflow command
   defused: a line whose first non-blank text is `::`, and `##[` anywhere.
 
-Package names, versions and wheelgap's messages come from the pull request. They reach the log only through `log`,
-and the report escapes them: every character but ASCII letters, digits, spaces and `-` becomes an HTML character
-reference, inside `<code>` in a raw HTML block. Markdown doesn't parse an HTML block, so nothing can become a table
-cell, a link or emphasis, and GitHub doesn't turn text inside `<code>` into @mentions or issue links.
+`report` also prints, after the counts, one `::error` annotation per package that got worse or is new with gaps, on its
+line (`file` and `line` in the report: the lockfile, or a file it includes) as the plain check's annotations are, naming
+the package, its version and targets. A name or version is printed only when it's plain package text (letters, digits
+and `._/+!-`), else the annotation says "A package" (or leaves the version out), and the whole line is escaped as
+workflow command data either way.
+
+Package names, versions and wheelgap's messages come from the pull request. They reach the log only through `log` and
+those annotations, and the report escapes them: every character but ASCII letters, digits, spaces and `-` becomes an
+HTML character reference, inside `<code>` in a raw HTML block. Markdown doesn't parse an HTML block, so nothing can
+become a table cell, a link or emphasis, and GitHub doesn't turn text inside `<code>` into @mentions or issue links.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 import unicodedata
+from pathlib import Path
 from urllib.parse import quote
 
 # As wheelgap's own text output shows each status (check.CELL; a test keeps the two in step).
@@ -433,6 +441,95 @@ def pick(listing: list, login: str, lockfile: str) -> int | None:
     return None
 
 
+# --github-annotations' words for each gap status (github.GAP_WORDS), plus skipped; worst first.
+GAP_WORDS = {
+    "missing": ("can't install", "can't install on"),
+    "unknown": ("couldn't be checked", "couldn't be checked on"),
+    "source": ("builds from source", "builds from source on"),
+    "skipped": ("isn't checked", "isn't checked on"),
+}
+ANNOTATION_LIMIT = 10  # GitHub shows at most 10 error annotations per step
+PLAIN = re.compile(r"[A-Za-z0-9._/+!-]{1,100}")  # a name or version safe to print as it is
+PLAIN_TARGET = re.compile(r"[A-Za-z0-9._ -]{1,60}")  # a target label: linux-x86_64, 3.14t win-arm64
+
+
+def escape_data(text: str) -> str:
+    """As github.escape_data: workflow command data with `%`, CR and LF escaped."""
+    return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def escape_property(text: str) -> str:
+    return escape_data(text).replace(":", "%3A").replace(",", "%2C")
+
+
+def plain(text: object, pattern: re.Pattern = PLAIN) -> str | None:
+    return text if isinstance(text, str) and pattern.fullmatch(text) else None
+
+
+def annotation_file(lockfile: str) -> str | None:
+    """The lockfile's path as GitHub wants it for an annotation (github.relative_path): relative to GITHUB_WORKSPACE,
+    with forward slashes. None outside it."""
+    base = os.environ.get("GITHUB_WORKSPACE") or os.getcwd()
+    try:
+        return Path(lockfile).resolve().relative_to(Path(base).resolve()).as_posix()
+    except (OSError, ValueError):
+        return None
+
+
+def annotation(pkg: dict, change: str, lockfile: str) -> str:
+    """One `::error` for a package `wheelgap diff` counted: `change` is "worse" or "new". It goes on the line the
+    report gives (`file`, relative to the lockfile's folder, and `line`), else names the lockfile without a line."""
+    name = plain(pkg.get("name"))
+    if change == "worse":
+        old, new = pkg.get("old_versions", []), pkg.get("new_versions", [])
+    else:
+        old, new = [], pkg.get("versions", [])
+    shown = [plain(v) for v in new]
+    version = ", ".join(v for v in shown if v) if new and all(shown) else ""
+    was = [plain(v) for v in old]
+    if change == "worse" and old and all(was) and old != new and version:
+        version = f"{', '.join(v for v in was if v)} -> {version}"
+    what = f"{name} {version}".strip() if name else "A package"
+    by_status: dict[str, list[str]] = {}
+    for target, side in pkg["targets"].items():
+        status = side.get("new_status" if change == "worse" else "status")
+        by_status.setdefault(status if status in GAP_WORDS else "unknown", []).append(
+            plain(target, PLAIN_TARGET) or "a target"
+        )
+    parts = "; ".join(f"{GAP_WORDS[s][1]} {', '.join(by_status[s])}" for s in GAP_WORDS if s in by_status)
+    how = "got worse in this change: it now" if change == "worse" else "is new in this change and"
+    message = f"{what} {how} {parts}."
+    fixes = [side.get("fix") for side in pkg["targets"].values()]
+    upgrades = {plain(f.get("version")) for f in fixes if isinstance(f, dict) and f.get("kind") == "upgrade"}
+    if len(upgrades) == 1 and (to := upgrades.pop()) and all(isinstance(f, dict) for f in fixes):
+        message += f" Upgrading to {to} fixes it: the job summary says how."
+    else:
+        message += " The job summary has the details."
+    file, line = annotation_file(lockfile), None
+    where, number = pkg.get("file"), pkg.get("line")
+    if isinstance(where, str) and where and "\0" not in where and type(number) is int and number > 0:
+        # A -r include can be anywhere, so it's annotated only inside the workspace, as the lockfile is.
+        if (included := annotation_file(os.path.join(os.path.dirname(lockfile), where))) is not None:
+            file, line = included, number
+    props = [("file", file), ("line", line)]
+    props.append(("title", f"{what}: {GAP_WORDS[next(s for s in GAP_WORDS if s in by_status)][0]}"))
+    head = ",".join(f"{key}={escape_property(str(value))}" for key, value in props if value)
+    return f"::error {head}::{escape_data(message)}"
+
+
+def annotations(data: dict, lockfile: str) -> list[str]:
+    """An `::error` on its lockfile line for each package that got worse or is new with gaps, at most
+    ANNOTATION_LIMIT: past that, the last one says how many more there are."""
+    entries = [(pkg, "worse") for pkg in data["worse"]] + [(pkg, "new") for pkg in data["new"]]
+    shown = entries if len(entries) <= ANNOTATION_LIMIT else entries[: ANNOTATION_LIMIT - 1]
+    out = [annotation(pkg, change, lockfile) for pkg, change in shown]
+    if more := len(entries) - len(shown):
+        what = f"{more} more packages got worse or are new with gaps"
+        title = escape_property(f"wheelgap: {what}")
+        out.append(f"::error title={title}::{escape_data(what)}; the job summary lists them all.")
+    return out
+
+
 _LEADING = re.compile(r"^(?:\s|\ufeff|\x1b\[[0-9;]*m)*")
 
 
@@ -516,7 +613,8 @@ def run(args: argparse.Namespace) -> int:
         if args.comment_markdown:
             with open(args.comment_markdown, "w", encoding="utf-8") as f:
                 f.write(body)
-    # Counts only: names and versions in the log could be read as workflow commands.
+    # Counts, then the annotations: names and versions in the log could be read as workflow commands, so they're
+    # only printed as plain package text, inside an annotation's escaped data.
     if data is None:
         print("wheelgap: couldn't compare the lockfiles; the job summary and the log above say why.")
         return 2
@@ -524,6 +622,8 @@ def run(args: argparse.Namespace) -> int:
     skipped = f" {left_out} target{'s' * (left_out != 1)} not compared." if left_out else ""
     said = counts(len(data["worse"]), len(data["new"]), compared(data), left_out > 0)
     print(f"wheelgap: {said}{skipped} The job summary has the details.")
+    for line in annotations(data, args.lockfile):
+        print(line)
     for python in dropped_pythons(data):
         # A workflow command on purpose, so it can't be missed: fixed text and a version checked to be one, never
         # the reason (it quotes the pull request's lockfile).

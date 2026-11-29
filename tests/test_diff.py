@@ -2,6 +2,7 @@ import json
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 from conftest import FAKE_INDEX
@@ -561,6 +562,9 @@ def test_diff_json(fake_pypi, tmp_path, capsys):
                 "linux-x86_64": {"old_status": "wheel", "new_status": "source"},
                 "win-amd64": {"old_status": "wheel", "new_status": "source"},
             },
+            # Where it's written in the new input (relative to its folder), for the Action's annotation.
+            "file": "requirements.txt",
+            "line": 1,
         }
     ]
     assert data["new"] == [
@@ -568,9 +572,43 @@ def test_diff_json(fake_pypi, tmp_path, capsys):
             "name": "NoWheels",
             "versions": ["0.9"],
             "targets": {"linux-x86_64": {"status": "source"}, "win-amd64": {"status": "source"}},
+            "file": "requirements.txt",
+            "line": 2,
         }
     ]
     assert data["summary"] == {"worse": 1, "new": 1} and data["unchecked"] == []
+
+
+def test_diff_json_line_is_the_new_lockfiles_only_when_certain(fake_pypi, tmp_path, capsys, monkeypatch):
+    old, new = write_pair(tmp_path, "ranged==1.5\n", "# bumped\nranged==1.9\n")
+    assert main([old, new, *TARGET, "--json"]) == 1
+    assert {k: v for k, v in json.loads(capsys.readouterr().out)["worse"][0].items() if k in ("file", "line")} == {
+        "file": "requirements.txt",
+        "line": 2,
+    }
+    # A name on two lines with the same markers could be either, so no line.
+    Path(new).write_text("ranged==1.9\nranged==1.9\n")
+    assert main([old, new, *TARGET, "--json"]) == 1
+    assert not {"file", "line"} & set(json.loads(capsys.readouterr().out)["worse"][0])
+    # git's REF:PATH is read into a temporary file: no line in it is the checkout's.
+    Path(new).write_text("ranged==1.9\n")
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+    subprocess.run([*git, "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run([*git, "add", "new/requirements.txt"], cwd=tmp_path, check=True)
+    subprocess.run([*git, "commit", "-qm", "new"], cwd=tmp_path, check=True)
+    monkeypatch.chdir(tmp_path)
+    assert main([old, "HEAD:new/requirements.txt", *TARGET, "--json"]) == 1
+    assert not {"file", "line"} & set(json.loads(capsys.readouterr().out)["worse"][0])
+
+
+def test_diff_json_line_of_a_package_in_an_include_names_that_file(fake_pypi, tmp_path, capsys):
+    # The line is the include's, so the file must be too: line 8 of the top file would point at the wrong line.
+    old, new = write_pair(tmp_path, "ranged==1.5\n", "# a\n# b\n# c\n-r common/inc.txt\n")
+    (tmp_path / "new" / "common").mkdir()
+    (tmp_path / "new" / "common" / "inc.txt").write_text("# 1\n# 2\n# 3\n# 4\n# 5\n# 6\n# 7\nranged==1.9\n")
+    assert main([old, new, *TARGET, "--json"]) == 1
+    (entry,) = json.loads(capsys.readouterr().out)["worse"]
+    assert (entry["file"], entry["line"]) == ("common/inc.txt", 8)
 
 
 def test_diff_json_nothing_worse(fake_pypi, tmp_path, capsys):
@@ -1155,6 +1193,8 @@ def test_diff_still_compares_the_pythons_both_locks_are_made_for(fake_pypi, tmp_
             "old_versions": ["2.0.0"],
             "new_versions": ["2.0.0"],
             "targets": {"3.14 linux-x86_64": {"old_status": "wheel", "new_status": "source"}},
+            "file": "uv.lock",
+            "line": 14,
         }
     ]
     assert [e["target"] for e in data["not_compared"]] == ["3.13 linux-x86_64"]
