@@ -1,0 +1,25 @@
+{#-
+  The footer line every wheelgap site shares: the header's links again, the source and the licence. A copy of
+  wheelgap/tracker's scripts/build_campaigns.py footer(), styled by docs/stylesheets/brand.css. Then Material's own
+  credit line, as before. Replaces Material for MkDocs 9.8's partials/copyright.html.
+-#}
+<div class="md-copyright wg-footer">
+  <div class="wg-footer-inner">
+    <nav class="wg-footer-nav" aria-label="wheelgap sites">
+      <a class="wg-brand" href="/"><svg class="wg-mark" viewBox="0 0 64 64" width="20" height="20" aria-hidden="true" focusable="false"><path class="wg-mark-wheel" fill="#1f4e79" d="M56.72,18.85 A28,28 0 1 1 45.15,7.28 L39.98,16.99 A17,17 0 1 0 47.01,24.02 Z"/><path class="wg-mark-gap" fill="#f2a900" d="M50.86,6.99 A28,28 0 0 1 58.41,14.54 L49.29,20.69 A17,17 0 0 0 44.71,16.11 Z"/><circle class="wg-mark-wheel" fill="#1f4e79" cx="32" cy="32" r="6"/></svg><span>wheelgap</span></a>
+      <a href="/tracker/check/">Check a repo</a>
+      <a href="/tracker/">Tracker</a>
+      <a href="/tracker/platforms/">Platforms</a>
+      <a href="/wheelgap/">Docs</a>
+      <a href="/wheels/">Gap wheels</a>
+      <a href="https://github.com/wheelgap/wheelgap">GitHub</a>
+    </nav>
+    <p class="wg-footer-meta">
+      <a href="https://github.com/wheelgap/wheelgap">Source on GitHub</a> · MIT licence
+      {% if config.copyright %}· {{ config.copyright }}{% endif %}
+      {% if not config.extra.generator == false %}
+        · Made with <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">Material for MkDocs</a>
+      {% endif %}
+    </p>
+  </div>
+</div>

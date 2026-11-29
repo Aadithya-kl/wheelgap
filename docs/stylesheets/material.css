@@ -1,0 +1,159 @@
+/* Material for MkDocs, set to the look every wheelgap site shares. brand.css (a copy of wheelgap/tracker's
+   site/brand.css, loaded first) has the tokens, the header's and footer's own rules, and switches the tokens to
+   dark for data-md-color-scheme="slate". This file points Material's variables at those tokens and fits Material's
+   header (overrides/partials/header.html) and footer (overrides/partials/copyright.html) to brand.css's. */
+
+/* Colours: primary is the wheelgap navy, accent the wheelgap yellow (its darker shade as text on light pages, where
+   the yellow itself is too faint to read). Set on both schemes, since Material sets its own per scheme. */
+[data-md-color-scheme="default"],
+[data-md-color-scheme="slate"] {
+  --md-primary-fg-color: var(--wg-navy);
+  --md-primary-fg-color--light: var(--wg-navy-light);
+  --md-primary-fg-color--dark: var(--wg-navy-dark);
+  --md-primary-bg-color: var(--wg-surface);
+  --md-primary-bg-color--light: var(--wg-muted);
+  --md-accent-fg-color: var(--wg-amber-dark);
+  --md-accent-fg-color--transparent: color-mix(in srgb, var(--wg-amber) 12%, transparent);
+  --md-accent-bg-color: var(--wg-surface);
+  --md-accent-bg-color--light: var(--wg-muted);
+
+  --md-default-bg-color: var(--wg-bg);
+  --md-default-bg-color--light: color-mix(in srgb, var(--wg-bg) 70%, transparent);
+  --md-default-bg-color--lighter: color-mix(in srgb, var(--wg-bg) 30%, transparent);
+  --md-default-bg-color--lightest: color-mix(in srgb, var(--wg-bg) 12%, transparent);
+  --md-default-fg-color: var(--wg-text);
+  --md-default-fg-color--light: var(--wg-muted);
+  --md-default-fg-color--lighter: var(--wg-faint);
+  --md-default-fg-color--lightest: var(--wg-line);
+
+  --md-typeset-color: var(--wg-text);
+  --md-typeset-a-color: var(--wg-accent);
+  --md-code-bg-color: var(--wg-surface-alt);
+  --md-code-fg-color: var(--wg-text);
+
+  --md-footer-bg-color: var(--wg-bg);
+  --md-footer-bg-color--dark: var(--wg-bg);
+  --md-footer-fg-color: var(--wg-text);
+  --md-footer-fg-color--light: var(--wg-muted);
+  --md-footer-fg-color--lighter: var(--wg-muted);
+
+  /* The system font stacks every wheelgap site uses (mkdocs.yml has font: false, so Material loads no web font). */
+  --md-text-font: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial;
+  --md-code-font: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono";
+}
+[data-md-color-scheme="slate"] {
+  --md-accent-fg-color: var(--wg-amber);
+  --md-typeset-a-color: var(--wg-accent);
+}
+
+/* Focus rings in the navy (light) or blue (dark), as on the other sites. */
+.md-typeset a:focus-visible,
+.md-nav__link:focus-visible,
+.md-header__button:focus-visible {
+  outline: 2px solid var(--wg-focus);
+  outline-offset: 2px;
+}
+
+/* --------------------------------------------------------------------------
+   Header: the shared bar, with Material's palette toggle, search and repository at its end.
+   -------------------------------------------------------------------------- */
+
+/* Material leaves room for anchors under its own header; brand.css's room would come on top of it. */
+html { scroll-padding-top: 0; }
+.md-typeset :target { --md-scroll-margin: 72px; }
+
+.md-header.wg-header {
+  color: var(--wg-text);
+  background-color: var(--wg-surface);
+  border-bottom: 1px solid var(--wg-line);
+  box-shadow: var(--wg-shadow-sm);
+}
+.md-header__inner.wg-bar {
+  max-width: var(--wg-width);
+  height: 56px;
+  padding: 0 20px;
+}
+.md-header .wg-nav { margin-left: auto; }
+.md-header .wg-md-tools {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  height: 56px;
+}
+.md-header .md-header__button {
+  color: var(--wg-muted);
+  margin: 0;
+}
+.md-header .md-header__button:hover {
+  color: var(--wg-text);
+  opacity: 1;
+}
+.md-header .md-header__button[for="__drawer"] { margin-left: -8px; }
+.md-header .md-header__source { color: var(--wg-muted); }
+.md-header .md-source:hover { color: var(--wg-text); opacity: 1; }
+.md-header .md-source__repository { font-family: var(--wg-sans); }
+
+/* The search box in the bar: the tracker's search field, a light box with a line round it. */
+@media screen and (min-width: 60em) {
+  .md-header .md-search__form {
+    background-color: var(--wg-surface-alt);
+    border: 1px solid var(--wg-line);
+    border-radius: var(--wg-radius-sm);
+  }
+  .md-header .md-search__form:hover {
+    background-color: var(--wg-surface-hover);
+    border-color: var(--wg-line-strong);
+  }
+  .md-header .md-search__input,
+  .md-header .md-search__input + .md-search__icon { color: var(--wg-text); }
+  .md-header .md-search__input::placeholder { color: var(--wg-muted); }
+}
+
+/* Below Material's widest layout the docs' own navigation is behind the menu button, and the shared links wrap
+   onto a second row of the bar. */
+@media screen and (max-width: 76.234375em) {
+  .md-header__inner.wg-bar {
+    flex-wrap: wrap;
+    height: auto;
+    row-gap: 0;
+    padding: 0 16px;
+  }
+  .md-header .wg-brand { margin-right: auto; }
+  .md-header .wg-nav {
+    order: 10;
+    flex-basis: 100%;
+    gap: 2px 18px;
+    height: auto;
+    margin: 0;
+    padding: 0 0 8px;
+  }
+  .md-header .wg-nav a { min-height: 34px; }
+  .md-header .wg-md-tools { height: 52px; }
+  /* The table of contents, sticky beside the page from 60em, sits under the taller bar. */
+  .md-sidebar { top: 104px; }
+  .md-typeset :target { --md-scroll-margin: 112px; }
+}
+
+/* A phone: the bar scrolls away with the page, as on the other sites. */
+@media screen and (max-width: 719px) {
+  .md-header.wg-header { position: static; }
+  .md-typeset :target { --md-scroll-margin: 16px; }
+}
+
+/* --------------------------------------------------------------------------
+   Footer: brand.css's footer line in place of Material's copyright line.
+   -------------------------------------------------------------------------- */
+
+.md-footer { border-top: 1px solid var(--wg-line); }
+.md-footer-meta__inner { max-width: var(--wg-width); }
+.md-copyright.wg-footer {
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border-top: 0;
+  font-size: 14px;
+}
+.md-copyright.wg-footer .wg-footer-inner { padding: 24px 20px 32px; }
+@media screen and (max-width: 719px) {
+  .md-copyright.wg-footer .wg-footer-inner { padding: 20px 16px 28px; }
+}

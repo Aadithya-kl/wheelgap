@@ -25,29 +25,49 @@ validation:
 
 theme:
   name: material
+  # overrides/partials/header.html and copyright.html: the header and footer every wheelgap site shares
+  # (wheelgap.github.io, the tracker, the gap wheels), styled by the two stylesheets under extra_css.
+  custom_dir: overrides
   logo: logo/wheelgap-mark.svg
-  favicon: logo/wheelgap-mark.svg
+  # The tracker's favicon, the same on every wheelgap site (it switches to a light wheel in dark mode).
+  favicon: logo/favicon.svg
+  # The system font stack every wheelgap site uses (docs/stylesheets/material.css), not Roboto from Google Fonts.
+  font: false
   features:
     - content.code.copy
     - navigation.sections
     - navigation.top
     - search.highlight
     - toc.follow
+  # Light or dark as the system says, until the toggle picks one. "custom": the wheelgap navy and yellow, set in
+  # docs/stylesheets/material.css from brand.css's tokens.
   palette:
+    - media: "(prefers-color-scheme)"
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/brightness-auto
+        name: Switch to light mode
     - media: "(prefers-color-scheme: light)"
       scheme: default
-      primary: deep orange
-      accent: deep orange
+      primary: custom
+      accent: custom
       toggle:
         icon: material/brightness-7
         name: Switch to dark mode
     - media: "(prefers-color-scheme: dark)"
       scheme: slate
-      primary: deep orange
-      accent: deep orange
+      primary: custom
+      accent: custom
       toggle:
         icon: material/brightness-4
-        name: Switch to light mode
+        name: Switch to system preference
+
+extra_css:
+  # A copy of wheelgap/tracker's site/brand.css: the colours, fonts, header and footer every wheelgap site shares.
+  - stylesheets/brand.css
+  # Material's colours, fonts, header and footer set to brand.css's.
+  - stylesheets/material.css
 
 markdown_extensions:
   - admonition

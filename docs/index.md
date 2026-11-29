@@ -30,7 +30,7 @@ Run with --fix for a way out: an upgrade where a newer release has the wheel, el
 
 (That's the test project in `tests/fixtures/uvproj`, which needs no network.)
 
-![wheelgap demo](demo.gif)
+![wheelgap demo](demo.gif){ width="1536" height="562" }
 
 ## Where to start
 
