@@ -302,6 +302,8 @@ html { scrollbar-gutter: stable; }
   width: 22px;
   height: 22px;
 }
+/* The open menu's backdrop (shown below, only while the menu is open). */
+.wg-menu-close { display: none; }
 .wg-nav a {
   display: inline-flex;
   align-items: center;
@@ -360,6 +362,8 @@ html { scrollbar-gutter: stable; }
   font-weight: 600;
   box-shadow: inset 0 -2px 0 var(--wg-navy);
 }
+/* The row's links, in a box of their own: part of the row here, a one-row sideways scroller on a phone (below). */
+.wg-subnav-links { display: contents; }
 /* Page controls in the row (the tracker home's search and export), pushed to its end. */
 .wg-subnav-end {
   display: flex;
@@ -399,7 +403,28 @@ html { scroll-padding-top: 72px; }
     min-height: 34px;
     font-size: 15px;
   }
-  .wg-subnav-inner { padding: 2px 16px; gap: 2px 18px; }
+  .wg-subnav-inner {
+    flex-wrap: nowrap;
+    gap: 0 12px;
+    padding: 2px 16px;
+  }
+  .wg-subnav-inner > * { flex-shrink: 0; }
+  /* One row: the links scroll sideways (no scrollbar, a fade at the right edge) between the tracker home's search
+     button and its export and theme buttons, which stay put. */
+  .wg-subnav-links {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: center;
+    gap: 0 18px;
+    min-width: 0;
+    padding-right: 24px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
+    mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
+  }
+  .wg-subnav-links::-webkit-scrollbar { display: none; }
+  .wg-subnav-links a:focus-visible { outline-offset: -2px; }
 }
 
 @supports selector(:popover-open) {
@@ -444,6 +469,21 @@ html { scroll-padding-top: 72px; }
   /* The current site, as in the bar: bold, in the text colour, with the yellow mark (down its side here). */
   .wg-nav[popover]:popover-open a[aria-current] { box-shadow: inset 3px 0 0 var(--wg-amber); }
   .wg-nav[popover]:popover-open a:focus-visible { outline-offset: -2px; }
+  /* A tap outside the open menu's links lands on this transparent button over the whole window (under the links),
+     which closes the menu (popovertargetaction="hide"), so the tap doesn't reach the page underneath. */
+  .wg-nav[popover]:popover-open > .wg-menu-close {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    width: auto;
+    height: auto;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    cursor: default;
+  }
 }
 
 /* --------------------------------------------------------------------------
