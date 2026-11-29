@@ -373,7 +373,8 @@ PIPFILE_PYPI = pipfile([PYPI_SOURCE])
 PIPFILE_CORP = pipfile([CORP_SOURCE, PYPI_SOURCE])
 PYPROJECT = "[project]\nname = 'app'\nversion = '0'\ndependencies = ['nowheels==0.9']\n"
 PDM_LOCK = (
-    '[metadata]\ngroups = ["default"]\nstrategy = ["inherit_metadata"]\n\n[[package]]\nname = "nowheels"\n'
+    '[metadata]\ngroups = ["default"]\nstrategy = ["cross_platform", "inherit_metadata"]\n\n'
+    '[[package]]\nname = "nowheels"\n'
     'version = "0.9"\nrequires_python = ">=3.9"\nfiles = [{file = "nowheels-0.9.tar.gz", hash = "sha256:00"}]\n'
 )
 POETRY_LOCK = (

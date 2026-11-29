@@ -3,7 +3,7 @@
 
 [metadata]
 groups = ["default", "dev"]
-strategy = ["inherit_metadata"]
+strategy = ["cross_platform", "inherit_metadata"]
 
 [[package]]
 name = "fastlib"

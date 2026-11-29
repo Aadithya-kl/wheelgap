@@ -2772,6 +2772,8 @@ def _main(argv: list[str], project: Path | None = None) -> int:
                 advisory = advisory - unlocked
         for source in sources:
             check_report_targets(source, targets)
+            if source.pdm_target_note and not quiet:
+                print(f"wheelgap: note: {source.pdm_target_note}", file=sys.stderr)
             if source.found is not None:
                 for line in directory_notes(source.found):  # always: the file read isn't the one the name promises
                     print(f"wheelgap: note: {line}", file=sys.stderr)
