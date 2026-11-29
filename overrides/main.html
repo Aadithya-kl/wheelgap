@@ -16,3 +16,9 @@
     } catch (e) {}
   </script>
 {% endblock %}
+
+{#- The tracker's eyebrow over each page's title ("wheelgap tracker" there), linking to the docs' home. -#}
+{% block content %}
+  <p class="wg-eyebrow"><a href="{{ nav.homepage.url | url }}">wheelgap docs</a></p>
+  {{ super() }}
+{% endblock %}

@@ -39,6 +39,8 @@ theme:
     - navigation.top
     - search.highlight
     - toc.follow
+    # The page's headings go in the left navigation under its link: no other wheelgap page has a second sidebar.
+    - toc.integrate
   # Light or dark as the system says, until the toggle picks one. "custom": the wheelgap navy and yellow, set in
   # docs/stylesheets/material.css from brand.css's tokens.
   palette:

@@ -1,7 +1,8 @@
 /* Material for MkDocs, set to the look every wheelgap site shares. brand.css (a copy of wheelgap/tracker's
    site/brand.css, loaded first) has the tokens, the header's and footer's own rules, and switches the tokens to
    dark for data-md-color-scheme="slate". This file points Material's variables at those tokens and fits Material's
-   header (overrides/partials/header.html) and footer (overrides/partials/copyright.html) to brand.css's. */
+   header (overrides/partials/header.html) and footer (overrides/partials/copyright.html) to brand.css's. The pages
+   themselves (headings, text, links, code, tables, notes, the navigation) follow the tracker's (its site/style.css). */
 
 /* Colours: primary is the wheelgap navy, accent the wheelgap yellow (its darker shade as text on light pages, where
    the yellow itself is too faint to read). Set on both schemes, since Material sets its own per scheme. */
@@ -40,6 +41,39 @@
   /* The system font stacks every wheelgap site uses (mkdocs.yml has font: false, so Material loads no web font). */
   --md-text-font: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial;
   --md-code-font: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono";
+
+  /* Code: the tracker's <pre> (a surface with a line round it) and plain monospace inline code, with syntax colours
+     from the same tokens as the tracker's statuses and diffs. */
+  --md-code-bg-color: transparent;
+  --md-code-hl-color: var(--wg-accent);
+  --md-code-hl-color--light: color-mix(in srgb, var(--wg-accent) 12%, transparent);
+  --md-code-hl-keyword-color: var(--wg-accent);
+  --md-code-hl-string-color: var(--wg-wheel);
+  --md-code-hl-number-color: var(--wg-text);
+  --md-code-hl-constant-color: var(--wg-source);
+  --md-code-hl-special-color: var(--wg-source);
+  --md-code-hl-function-color: var(--wg-text);
+  --md-code-hl-name-color: var(--wg-text);
+  --md-code-hl-operator-color: var(--wg-muted);
+  --md-code-hl-punctuation-color: var(--wg-muted);
+  --md-code-hl-comment-color: var(--wg-muted);
+  --md-code-hl-generic-color: var(--wg-muted);
+  --md-code-hl-variable-color: var(--wg-text);
+
+  --md-typeset-table-color: var(--wg-line);
+  --md-typeset-table-color--light: transparent;
+  --md-admonition-fg-color: var(--wg-text);
+  --md-admonition-bg-color: var(--wg-surface);
+  --md-shadow-z1: none;
+  --md-shadow-z2: var(--wg-shadow-md);
+  --md-shadow-z3: var(--wg-shadow-lg);
+}
+body {
+  --md-text-font-family: var(--wg-sans);
+  --md-code-font-family: var(--wg-mono);
+  /* Material thins text with greyscale smoothing; the other sites use the system's. */
+  -webkit-font-smoothing: auto;
+  -moz-osx-font-smoothing: auto;
 }
 [data-md-color-scheme="slate"] {
   --md-accent-fg-color: var(--wg-amber);
@@ -63,6 +97,8 @@ html { scroll-padding-top: 0; }
 .md-typeset :target { --md-scroll-margin: 72px; }
 
 .md-header.wg-header {
+  /* Material's own: under the menu drawer and its overlay (brand.css's 40 would cover the drawer's top). */
+  z-index: 4;
   color: var(--wg-text);
   background-color: var(--wg-surface);
   border-bottom: 1px solid var(--wg-line);
@@ -74,6 +110,14 @@ html { scroll-padding-top: 0; }
   padding: 0 20px;
 }
 .md-header .wg-nav { margin-left: auto; }
+/* In the one-row bar, the open search box widens over the links rather than folding them a word to a row. */
+@media screen and (min-width: 76.25em) {
+  [data-md-toggle="search"]:checked ~ .md-header .wg-nav {
+    flex-wrap: nowrap;
+    min-width: 0;
+    overflow: hidden;
+  }
+}
 .md-header .wg-md-tools {
   display: flex;
   flex-shrink: 0;
@@ -129,8 +173,6 @@ html { scroll-padding-top: 0; }
   }
   .md-header .wg-nav a { min-height: 34px; }
   .md-header .wg-md-tools { height: 52px; }
-  /* The table of contents, sticky beside the page from 60em, sits under the taller bar. */
-  .md-sidebar { top: 104px; }
   .md-typeset :target { --md-scroll-margin: 112px; }
 }
 
@@ -157,3 +199,396 @@ html { scroll-padding-top: 0; }
 @media screen and (max-width: 719px) {
   .md-copyright.wg-footer .wg-footer-inner { padding: 20px 16px 28px; }
 }
+
+/* --------------------------------------------------------------------------
+   Page: the tracker's pages (its site/style.css) in Material's layout. The reading column is the tracker's: 920px
+   with 16px either side, the text 16px/1.55. Sizes are in px, since Material's root font size grows on wide screens.
+   -------------------------------------------------------------------------- */
+
+.md-main__inner.md-grid {
+  box-sizing: border-box;
+  max-width: var(--wg-width);
+  margin-top: 0;
+  padding: 0 20px;
+}
+.md-content {
+  max-width: 920px;
+  margin: 0 auto;
+}
+.md-content__inner,
+[dir] .md-sidebar--primary:not([hidden]) ~ .md-content > .md-content__inner {
+  margin: 0;
+  padding: 40px 16px 0;
+  /* The room above the footer that brand.css's footer has on the other sites (.md-copyright sets it to 0). */
+  margin-bottom: 56px;
+}
+.md-content__inner::before { display: none; }
+@media screen and (max-width: 76.234375em) {
+  .md-main__inner.md-grid { padding: 0; }
+}
+@media screen and (max-width: 640px) {
+  .md-content__inner,
+  [dir] .md-sidebar--primary:not([hidden]) ~ .md-content > .md-content__inner { padding-top: 28px; }
+}
+
+/* The tracker's eyebrow over the title (overrides/main.html). */
+.md-typeset .wg-eyebrow {
+  margin: 0;
+  color: var(--wg-muted);
+  font: 600 12.8px/1 var(--wg-mono);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.md-typeset .wg-eyebrow a,
+.md-typeset .wg-eyebrow a:hover {
+  color: inherit;
+  text-decoration: none;
+}
+
+.md-typeset {
+  font-size: 16px;
+  line-height: 1.55;
+  color: var(--wg-text);
+}
+.md-typeset h1,
+.md-typeset h2,
+.md-typeset h3,
+.md-typeset h4,
+.md-typeset h5,
+.md-typeset h6 {
+  color: var(--wg-text);
+  font-family: var(--wg-sans);
+  font-weight: 700;
+}
+.md-typeset h1 {
+  margin: 10px 0 12px;
+  font-size: clamp(32px, 5vw, 44.8px);
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+}
+.md-typeset h2 {
+  margin: 44px 0 8px;
+  font-size: 20px;
+  line-height: 1.55;
+  letter-spacing: -0.01em;
+}
+.md-typeset h3 {
+  margin: 28px 0 6px;
+  font-size: 17.6px;
+  line-height: 1.45;
+  letter-spacing: -0.01em;
+}
+.md-typeset h4 {
+  margin: 20px 0 4px;
+  font-size: 16px;
+  line-height: 1.55;
+  letter-spacing: normal;
+}
+.md-typeset h2 code,
+.md-typeset h3 code,
+.md-typeset h4 code { font-size: 0.9em; }
+
+/* Links: the tracker's, underlined in the link colour. */
+.md-typeset a,
+.md-typeset a:hover,
+.md-typeset a:focus {
+  color: var(--wg-accent);
+  text-decoration: underline;
+}
+.md-typeset a code,
+.md-typeset a:hover code,
+.md-typeset a:focus code {
+  color: inherit;
+  background-color: transparent;
+}
+.md-typeset .headerlink,
+.md-typeset .headerlink:hover,
+.md-typeset .headerlink:focus {
+  color: var(--wg-faint);
+  text-decoration: none;
+}
+.md-typeset .headerlink:hover,
+.md-typeset .headerlink:focus,
+.md-typeset :target > .headerlink { color: var(--wg-accent); }
+
+[dir] .md-typeset blockquote {
+  margin: 16px 0;
+  padding-left: 16px;
+  color: var(--wg-muted);
+  border-left: 4px solid var(--wg-line);
+}
+.md-typeset hr { border-bottom-color: var(--wg-line); }
+
+/* Code: inline code is monospace at 0.9em with no box; a block is the tracker's <pre>. */
+.md-typeset code,
+.md-typeset kbd,
+.md-typeset pre {
+  font-family: var(--wg-mono);
+  font-variant-ligatures: none;
+}
+.md-typeset code {
+  padding: 0;
+  font-size: 0.9em;
+  color: inherit;
+  background-color: transparent;
+  border-radius: 0;
+}
+.md-typeset pre {
+  margin: 16px 0;
+  font-size: 0.9em;
+  line-height: 1.55;
+  color: var(--wg-text);
+  background-color: var(--wg-surface);
+  border: 1px solid var(--wg-line);
+  border-radius: 8px;
+}
+.md-typeset pre > code {
+  padding: 12px 14px;
+  font-size: 0.9em;
+  color: var(--wg-text);
+  background-color: transparent;
+  border-radius: 8px;
+  scrollbar-color: var(--wg-line-strong) transparent;
+}
+.md-typeset pre > code:hover { scrollbar-color: var(--wg-faint) transparent; }
+.md-typeset .highlight,
+.md-content__inner > .highlight { margin: 16px 0; }
+.md-content__inner > .highlight > pre > code,
+.md-content__inner > pre > code { border-radius: 8px; }
+.md-content__inner > pre { margin: 16px 0; }
+
+/* Material's copy button, as the tracker's copy button: a small box with a line round it, in the muted colour. */
+.md-typeset .md-code__nav {
+  top: 7px;
+  right: 7px;
+  padding: 0;
+  background-color: transparent;
+}
+.md-typeset :hover > .md-code__nav { background-color: transparent; }
+.md-typeset .md-code__button {
+  box-sizing: border-box;
+  width: 28px;
+  height: 28px;
+  color: var(--wg-muted);
+  background-color: var(--wg-surface-alt);
+  border: 1px solid var(--wg-line);
+  border-radius: 4px;
+  outline-color: var(--wg-focus);
+}
+.md-typeset :hover > * > .md-code__button { color: var(--wg-muted); }
+.md-typeset .md-code__button::after {
+  width: 15px;
+  height: 15px;
+}
+.md-typeset .md-code__button:hover,
+.md-typeset .md-code__button.focus-visible {
+  color: var(--wg-text);
+  background-color: var(--wg-surface-hover);
+}
+.md-typeset pre:has(.md-code__nav) > code { padding-right: 46px; }
+
+/* Tables: the tracker's (rows split by a line, monospace headings in the muted colour), the page's full width, and
+   sideways scrolling when they are wider. */
+.md-typeset__scrollwrap { margin: 16px 0; }
+.md-typeset__table {
+  display: block;
+  padding: 0;
+  margin: 0;
+}
+.md-typeset table:not([class]) {
+  display: table;
+  width: 100%;
+  font-size: 14.08px;
+  line-height: 1.55;
+  background-color: transparent;
+  border: 0;
+  border-collapse: collapse;
+  border-radius: 0;
+}
+.md-typeset table:not([class]) th,
+.md-typeset table:not([class]) td {
+  min-width: 0;
+  padding: 6px 8px;
+  text-align: left;
+}
+.md-typeset table:not([class]) th {
+  color: var(--wg-muted);
+  font: 600 12.8px var(--wg-mono);
+  vertical-align: bottom;
+  border-top: 0;
+}
+.md-typeset table:not([class]) td { border-top: 1px solid var(--wg-line); }
+.md-typeset table:not([class]) tbody tr:hover,
+body tr:hover {
+  background-color: transparent;
+  box-shadow: none;
+}
+
+/* Notes: the tracker's box that sends a reader to the repo checker, with a line down its left side and no icon. */
+.md-content .md-typeset .admonition,
+.md-content .md-typeset details {
+  max-width: 70ch;
+  margin: 24px 0;
+  padding: 14px 16px;
+  font-size: 16px;
+  color: var(--wg-text);
+  background-color: var(--wg-surface);
+  border: 1px solid var(--wg-line);
+  border-left: 4px solid var(--wg-accent);
+  border-radius: var(--wg-radius);
+  box-shadow: none;
+}
+.md-content .md-typeset .admonition > .admonition-title,
+.md-content .md-typeset details > summary {
+  margin: 0 0 4px;
+  padding: 0;
+  font-weight: 700;
+  background-color: transparent;
+  border: 0;
+}
+.md-content .md-typeset details > summary { cursor: pointer; }
+.md-content .md-typeset details:not([open]) > summary { margin-bottom: 0; }
+.md-content .md-typeset .admonition > .admonition-title::before,
+.md-content .md-typeset details > summary::before { display: none; }
+.md-content .md-typeset details > summary::after {
+  top: 2px;
+  right: 0;
+  background-color: var(--wg-muted);
+}
+.md-content .md-typeset .admonition > p,
+.md-content .md-typeset details > p { margin: 0; }
+.md-content .md-typeset .admonition > p + p,
+.md-content .md-typeset details > p + p { margin-top: 8px; }
+.md-content .md-typeset .admonition > :last-child,
+.md-content .md-typeset details > :last-child { margin-bottom: 0; }
+
+/* The back-to-top button: a small surface with a line round it. */
+.md-top {
+  color: var(--wg-muted);
+  background-color: var(--wg-surface);
+  border: 1px solid var(--wg-line);
+  box-shadow: var(--wg-shadow-md);
+}
+.md-top:hover,
+.md-top:focus {
+  color: var(--wg-text);
+  background-color: var(--wg-surface-hover);
+}
+
+/* --------------------------------------------------------------------------
+   Navigation: the docs' pages down the left, quiet like the tracker's section links (14px, muted, the current one
+   in the text colour with the header's yellow mark beside it). The page's own headings are under its link
+   (toc.integrate), since no other wheelgap page has a second sidebar.
+   -------------------------------------------------------------------------- */
+
+.md-nav {
+  font-size: 14px;
+  line-height: 1.4;
+}
+.md-nav__link,
+.md-nav__link[for] { color: var(--wg-muted); }
+.md-nav__link[href]:hover,
+.md-nav__link[for]:hover,
+.md-nav__link:focus { color: var(--wg-text); }
+.md-nav__link--active,
+.md-nav__item .md-nav__link--active,
+.md-nav--primary .md-nav__item--active > .md-nav__link,
+.md-nav__item--active > .md-nav__link,
+.md-nav__item--active > .md-nav__link:hover { color: var(--wg-text); }
+.md-nav__link--active code,
+.md-nav__item .md-nav__link--active code { color: inherit; }
+.md-nav__link[href]:hover code {
+  color: inherit;
+  background-color: transparent;
+}
+
+@media screen and (min-width: 76.25em) {
+  .md-sidebar--primary {
+    top: 56px;
+    width: 232px;
+    padding: 40px 0 24px;
+  }
+  .md-sidebar--primary .md-sidebar__scrollwrap { margin: 0; }
+  .md-sidebar--primary .md-sidebar__inner { padding-right: 16px; }
+  /* The site's name is in the header already. */
+  .md-sidebar--primary .md-nav--primary > .md-nav__title { display: none; }
+  [dir] .md-sidebar--primary .md-nav__list { padding: 0; }
+  .md-sidebar--primary .md-nav__item { padding: 0; }
+  .md-sidebar--primary .md-nav__item--section > .md-nav { margin: 0; }
+  .md-sidebar--primary .md-nav__link {
+    margin: 0;
+    padding: 5px 0 5px 12px;
+    font-weight: 500;
+    box-shadow: inset 1px 0 0 var(--wg-line);
+  }
+  .md-sidebar--primary .md-nav__link[href]:hover { box-shadow: inset 1px 0 0 var(--wg-line-strong); }
+  /* The current page, as the header marks the current site. */
+  .md-sidebar--primary .md-nav__item--active:not(.md-nav__item--section) > .md-nav__link {
+    position: static;
+    font-weight: 600;
+    background: none;
+    box-shadow: inset 3px 0 0 var(--wg-amber);
+  }
+  /* A group's name (Guides, Case studies...): the tracker's eyebrow. */
+  .md-sidebar--primary .md-nav__item--section { margin: 24px 0 0; }
+  .md-sidebar--primary .md-nav__item--section > .md-nav__link,
+  .md-sidebar--primary .md-nav__item--section > .md-nav__link[for] {
+    margin-bottom: 6px;
+    padding: 0;
+    color: var(--wg-muted);
+    font: 600 12px/1.4 var(--wg-mono);
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    box-shadow: none;
+  }
+  /* The page's headings, under its link. */
+  [dir] .md-sidebar--primary .md-nav--integrated > .md-nav__list > .md-nav__item--active .md-nav--secondary {
+    margin: 0 0 6px;
+    border: 0;
+  }
+  .md-sidebar--primary .md-nav--secondary .md-nav__link {
+    padding: 3px 0 3px 24px;
+    font-size: 13px;
+    font-weight: 400;
+  }
+  .md-sidebar--primary .md-nav--secondary .md-nav .md-nav__link { padding-left: 36px; }
+  .md-sidebar--primary .md-nav--secondary .md-nav__link--active { color: var(--wg-text); }
+}
+
+/* The menu (the docs' pages, below the widest layout): Material's drawer, in the page's colours. */
+@media screen and (max-width: 76.234375em) {
+  .md-nav--primary .md-nav__title,
+  .md-nav--primary .md-nav__title[for="__drawer"] {
+    color: var(--wg-text);
+    background-color: var(--wg-surface);
+    border-bottom: 1px solid var(--wg-line);
+  }
+  .md-nav--primary .md-nav__title ~ .md-nav__list { box-shadow: none; }
+  .md-nav--primary .md-nav__item { border-top-color: var(--wg-line); }
+  .md-nav--primary .md-nav__link { font-weight: 500; }
+  .md-nav--primary .md-nav__item--active > .md-nav__link { font-weight: 600; }
+  .md-nav__source {
+    color: var(--wg-text);
+    background-color: var(--wg-surface-alt);
+  }
+  .md-sidebar--primary { background-color: var(--wg-bg); }
+}
+
+/* --------------------------------------------------------------------------
+   Search: results on the page's surfaces.
+   -------------------------------------------------------------------------- */
+
+.md-search__output,
+.md-search-result { background-color: var(--wg-surface); }
+.md-search-result__meta {
+  color: var(--wg-muted);
+  background-color: var(--wg-surface-alt);
+}
+.md-search-result__item { box-shadow: 0 -1px 0 var(--wg-line); }
+.md-search-result__link:hover,
+.md-search-result__link:focus,
+.md-search-result__more > summary:hover,
+.md-search-result__more > summary:focus { background-color: var(--wg-surface-hover); }
+.md-search-result mark { color: var(--wg-accent); }
+.md-search-result__teaser,
+.md-search-result__terms { color: var(--wg-muted); }
