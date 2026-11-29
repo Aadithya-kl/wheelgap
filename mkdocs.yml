@@ -33,6 +33,10 @@ theme:
   favicon: logo/favicon.svg
   # The system font stack every wheelgap site uses (docs/stylesheets/material.css), not Roboto from Google Fonts.
   font: false
+  icon:
+    # Material's menu button (the docs' pages, at the left of the header below its widest layout) as a list, so it
+    # isn't taken for the wheelgap menu button at the right, which has the three lines.
+    menu: material/format-list-bulleted
   features:
     - content.code.copy
     - navigation.sections

@@ -186,6 +186,29 @@ html { scroll-padding-top: 0; }
   .md-typeset :target { --md-scroll-margin: 112px; }
 }
 
+/* Below Material's widest layout, where the links don't fit beside the tools, they go behind the menu button at the
+   bar's far right (brand.css's popover, as on a phone on the other sites) and the bar is one row. Material's own
+   menu button, for the docs' pages, stays at the left. Browsers without popovers keep the second row above. */
+@supports selector(:popover-open) {
+  @media screen and (max-width: 76.234375em) {
+    .md-header__inner.wg-bar {
+      flex-wrap: nowrap;
+      height: 56px;
+    }
+    .md-header .wg-md-tools { height: 56px; }
+    .md-header .wg-menu-btn {
+      display: inline-flex;
+      margin-left: 0;
+    }
+    .md-header .wg-nav[popover]:not(:popover-open) { display: none; }
+  }
+  @media screen and (min-width: 720px) and (max-width: 76.234375em) {
+    .md-typeset :target { --md-scroll-margin: 72px; }
+    /* The bar stays at the top of the window here, so the open menu stays under it. */
+    .md-header .wg-nav[popover]:popover-open { position: fixed; }
+  }
+}
+
 /* A phone: the bar scrolls away with the page, as on the other sites. */
 @media screen and (max-width: 719px) {
   .md-header.wg-header { position: static; }

@@ -1,7 +1,9 @@
 {#-
   The header every wheelgap site shares (wheelgap.github.io, the tracker, the gap wheels and these docs), in place of
   Material's own: the wheelgap logo (to wheelgap.github.io), Material's palette toggle, search and repository, then
-  the same links, last in the bar as on the other sites. The logo and links are a copy of wheelgap/tracker's
+  the same menu button and links, last in the bar as on the other sites. Where the links don't fit beside the tools,
+  they're a popover behind that button at the far right (Material's own menu button, for the docs' pages, is at
+  the left). The logo and links are a copy of wheelgap/tracker's
   scripts/build_campaigns.py site_bar("docs"), styled by docs/stylesheets/brand.css (a copy of the tracker's
   site/brand.css) and docs/stylesheets/material.css.
   Based on Material for MkDocs 9.8's partials/header.html, which it replaces: keep the palette, search and source
@@ -56,7 +58,8 @@
         </div>
       {% endif %}
     </div>
-    <nav class="wg-nav" aria-label="wheelgap">
+    <button class="wg-menu-btn" type="button" popovertarget="wg-nav" aria-label="Menu"><svg class="wg-menu-icon" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><path d="M4 7h16M4 12h16M4 17h16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+    <nav class="wg-nav" id="wg-nav" popover aria-label="wheelgap">
       <a href="/tracker/check/">Check a repo</a>
       <a href="/tracker/">Tracker</a>
       <a href="/tracker/platforms/">Platforms</a>

@@ -201,8 +201,11 @@ html { scrollbar-gutter: stable; }
 }
 
 /* --------------------------------------------------------------------------
-   Header: <header class="wg-header"> with the logo and the cross-site links, then (on the tracker) the
-   section's own links in <nav class="wg-subnav">, which scrolls away with the page.
+   Header: <header class="wg-header"> with the logo, the menu button and the cross-site links, then (on the
+   tracker) the section's own links in <nav class="wg-subnav">, which scrolls away with the page. The links are a
+   popover (<nav id="wg-nav" class="wg-nav" popover>, opened by <button class="wg-menu-btn" popovertarget="wg-nav">):
+   in the bar where they fit beside the logo, and behind the button on a phone. No script: the browser opens and
+   closes it (Escape or a tap outside closes it). A browser without popovers shows the links in the bar as before.
    -------------------------------------------------------------------------- */
 
 .wg-header {
@@ -260,6 +263,44 @@ html { scrollbar-gutter: stable; }
   height: 100%;
   margin: 0 0 0 auto;
   padding: 0;
+}
+/* In the bar, the popover is an ordinary row of links (the browser's own popover box undone). */
+.wg-nav[popover] {
+  position: static;
+  inset: auto;
+  width: auto;
+  height: 100%;
+  overflow: visible;
+  border: 0;
+  background: none;
+  color: inherit;
+}
+
+/* The menu button: only where the links don't fit beside the logo. */
+.wg-menu-btn {
+  display: none;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  margin: 0 -8px 0 auto;
+  padding: 0;
+  border: 0;
+  border-radius: var(--wg-radius-sm);
+  background: none;
+  color: var(--wg-muted);
+  cursor: pointer;
+}
+.wg-menu-btn:hover,
+.wg-menu-btn:has(+ .wg-nav:popover-open) {
+  background: var(--wg-surface-hover);
+  color: var(--wg-text);
+}
+.wg-menu-btn svg {
+  display: block;
+  width: 22px;
+  height: 22px;
 }
 .wg-nav a {
   display: inline-flex;
@@ -338,7 +379,8 @@ html { scrollbar-gutter: stable; }
 /* A sticky header hides what a #link scrolls to unless the page leaves room for it. */
 html { scroll-padding-top: 72px; }
 
-/* A phone: the links wrap onto their own rows under the logo, and the header scrolls away with the page. */
+/* A phone: the header scrolls away with the page. Without popovers the links wrap onto their own rows under the
+   logo; with them (below), the bar is one row and the links are behind the menu button. */
 @media (max-width: 719px) {
   .wg-header { position: static; }
   html { scroll-padding-top: 0; }
@@ -358,6 +400,50 @@ html { scroll-padding-top: 72px; }
     font-size: 15px;
   }
   .wg-subnav-inner { padding: 2px 16px; gap: 2px 18px; }
+}
+
+@supports selector(:popover-open) {
+  @media (max-width: 719px) {
+    .wg-bar {
+      flex-wrap: nowrap;
+      height: 56px;
+      padding: 0 16px;
+    }
+    .wg-menu-btn { display: inline-flex; }
+    .wg-nav[popover]:not(:popover-open) { display: none; }
+  }
+
+  /* The open menu: a panel under the header at its right edge, one 40px row a link. It can only be opened where
+     the button shows, so it needs no breakpoint of its own. */
+  .wg-nav[popover]:popover-open {
+    position: absolute;
+    inset: 56px 16px auto auto;
+    display: flex;
+    flex-direction: column;
+    flex-wrap: nowrap;
+    gap: 0;
+    width: min(240px, calc(100vw - 32px));
+    height: auto;
+    margin: 0;
+    padding: 6px 0;
+    overflow: auto;
+    border: 1px solid var(--wg-line);
+    border-radius: var(--wg-radius);
+    background: var(--wg-surface);
+    color: var(--wg-text);
+    box-shadow: none;
+    font: 15px/1.4 var(--wg-sans);
+  }
+  .wg-nav[popover]:popover-open a {
+    min-height: 40px;
+    padding: 0 16px;
+    font-size: 15px;
+    box-shadow: none;
+  }
+  .wg-nav[popover]:popover-open a:hover { background: var(--wg-surface-hover); }
+  /* The current site, as in the bar: bold, in the text colour, with the yellow mark (down its side here). */
+  .wg-nav[popover]:popover-open a[aria-current] { box-shadow: inset 3px 0 0 var(--wg-amber); }
+  .wg-nav[popover]:popover-open a:focus-visible { outline-offset: -2px; }
 }
 
 /* --------------------------------------------------------------------------
@@ -425,5 +511,5 @@ html { scroll-padding-top: 72px; }
 
 @media print {
   .wg-header, .wg-subnav, .wg-skip { position: static; box-shadow: none; }
-  .wg-nav, .wg-subnav { display: none; }
+  .wg-nav, .wg-subnav, .wg-menu-btn { display: none; }
 }
