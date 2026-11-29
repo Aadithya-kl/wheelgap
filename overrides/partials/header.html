@@ -1,11 +1,22 @@
 {#-
   The header every wheelgap site shares (wheelgap.github.io, the tracker, the gap wheels and these docs), in place of
-  Material's own: the wheelgap logo (to wheelgap.github.io) and the same links, then Material's palette toggle,
-  search and repository. A copy of wheelgap/tracker's scripts/build_campaigns.py site_bar("docs"), styled by
-  docs/stylesheets/brand.css (a copy of the tracker's site/brand.css) and docs/stylesheets/material.css.
+  Material's own: the wheelgap logo (to wheelgap.github.io), Material's palette toggle, search and repository, then
+  the same links, last in the bar as on the other sites. The logo and links are a copy of wheelgap/tracker's
+  scripts/build_campaigns.py site_bar("docs"), styled by docs/stylesheets/brand.css (a copy of the tracker's
+  site/brand.css) and docs/stylesheets/material.css.
   Based on Material for MkDocs 9.8's partials/header.html, which it replaces: keep the palette, search and source
   parts in step with that file when Material is upgraded.
 -#}
+<script>
+  // Material's own script, at the end of the page, sets the light or dark palette when no palette has been saved
+  // yet (a first visit, or after main.html forgets an old one). Until then the page would paint light, so a visitor
+  // whose system is dark saw a white flash: follow the system from here instead, before the header paints.
+  try {
+    if (!__md_get("__palette") && matchMedia("(prefers-color-scheme: dark)").matches) {
+      document.body.setAttribute("data-md-color-scheme", "slate");
+    }
+  } catch (e) {}
+</script>
 {% set class = "md-header wg-header" %}
 {% if "navigation.tabs.sticky" in features %}
   {% set class = class ~ " md-header--shadow md-header--lifted" %}
@@ -19,14 +30,6 @@
       {% include ".icons/" ~ icon ~ ".svg" %}
     </label>
     <a class="wg-brand" href="/" aria-label="wheelgap home"><svg class="wg-mark" viewBox="0 0 64 64" width="28" height="28" aria-hidden="true" focusable="false"><path class="wg-mark-wheel" fill="#1f4e79" d="M56.72,18.85 A28,28 0 1 1 45.15,7.28 L39.98,16.99 A17,17 0 1 0 47.01,24.02 Z"/><path class="wg-mark-gap" fill="#f2a900" d="M50.86,6.99 A28,28 0 0 1 58.41,14.54 L49.29,20.69 A17,17 0 0 0 44.71,16.11 Z"/><circle class="wg-mark-wheel" fill="#1f4e79" cx="32" cy="32" r="6"/></svg><span>wheelgap</span></a>
-    <nav class="wg-nav" aria-label="wheelgap">
-      <a href="/tracker/check/">Check a repo</a>
-      <a href="/tracker/">Tracker</a>
-      <a href="/tracker/platforms/">Platforms</a>
-      <a href="/wheelgap/" aria-current="{{ 'page' if page.is_homepage else 'true' }}">Docs</a>
-      <a href="/wheels/">Gap wheels</a>
-      <a href="https://github.com/wheelgap/wheelgap">GitHub</a>
-    </nav>
     <div class="wg-md-tools">
       {% if config.theme.palette %}
         {% if not config.theme.palette is mapping %}
@@ -52,5 +55,13 @@
         </div>
       {% endif %}
     </div>
+    <nav class="wg-nav" aria-label="wheelgap">
+      <a href="/tracker/check/">Check a repo</a>
+      <a href="/tracker/">Tracker</a>
+      <a href="/tracker/platforms/">Platforms</a>
+      <a href="/wheelgap/" aria-current="{{ 'page' if page.is_homepage else 'true' }}">Docs</a>
+      <a href="/wheels/">Gap wheels</a>
+      <a href="https://github.com/wheelgap/wheelgap">GitHub</a>
+    </nav>
   </div>
 </header>

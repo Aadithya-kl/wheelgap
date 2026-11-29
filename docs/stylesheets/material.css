@@ -89,7 +89,7 @@ body {
 }
 
 /* --------------------------------------------------------------------------
-   Header: the shared bar, with Material's palette toggle, search and repository at its end.
+   Header: the shared bar, with Material's palette toggle, search and repository just before the shared links.
    -------------------------------------------------------------------------- */
 
 /* Material leaves room for anchors under its own header; brand.css's room would come on top of it. */
@@ -112,6 +112,16 @@ html { scroll-padding-top: 0; }
 .md-header .wg-nav { margin-left: auto; }
 /* In the one-row bar, the open search box widens over the links rather than folding them a word to a row. */
 @media screen and (min-width: 76.25em) {
+  /* The links end at the bar's right edge, in the same place as on the tracker, the gap wheels and the root site. The
+     search box and the repository are a little narrower than Material's (in px: its rem grows on wide screens), so
+     they fit beside the links from 1220px up. */
+  .md-header .wg-md-tools { margin-left: auto; }
+  .md-header .wg-nav { margin-left: 0; }
+  .md-header .md-search__inner { width: 200px; }
+  .md-header .md-header__source {
+    width: 200px;
+    margin-left: 16px;
+  }
   [data-md-toggle="search"]:checked ~ .md-header .wg-nav {
     flex-wrap: nowrap;
     min-width: 0;
@@ -232,10 +242,15 @@ html { scroll-padding-top: 0; }
 }
 
 .md-typeset {
-  font-size: 16px;
+  font-size: var(--wg-text-size);
   line-height: 1.55;
   color: var(--wg-text);
 }
+/* Running text stops at a readable line length; tables, code and the cards keep the column's full width. */
+.md-typeset > p,
+.md-typeset > ul,
+.md-typeset > ol,
+.md-typeset > blockquote { max-width: var(--wg-measure); }
 .md-typeset h1,
 .md-typeset h2,
 .md-typeset h3,
@@ -274,12 +289,13 @@ html { scroll-padding-top: 0; }
 .md-typeset h3 code,
 .md-typeset h4 code { font-size: 0.9em; }
 
-/* Links: the tracker's, underlined in the link colour. */
+/* Links: the tracker's, underlined in the link colour, with brand.css's underline (Material's `a` rule resets it). */
 .md-typeset a,
 .md-typeset a:hover,
 .md-typeset a:focus {
   color: var(--wg-accent);
-  text-decoration: underline;
+  text-decoration-line: underline;
+  text-decoration-thickness: var(--wg-underline-thickness);
 }
 .md-typeset a code,
 .md-typeset a:hover code,
@@ -402,8 +418,15 @@ html { scroll-padding-top: 0; }
   font: 600 12.8px var(--wg-mono);
   vertical-align: bottom;
   border-top: 0;
+  border-bottom: 1px solid var(--wg-line-strong);
 }
-.md-typeset table:not([class]) td { border-top: 1px solid var(--wg-line); }
+/* About 40px a one-line row, as on every wheelgap table (brand.css's --wg-row-height). */
+.md-typeset table:not([class]) td {
+  height: var(--wg-row-height);
+  padding-top: 8px;
+  padding-bottom: 8px;
+  border-top: 1px solid var(--wg-line);
+}
 /* Words and code stay whole in a cell (Material lets code break anywhere, which crushes a narrow table): a table too
    wide for the screen scrolls sideways in its wrapper instead. */
 .md-typeset table:not([class]) td,
