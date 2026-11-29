@@ -2699,6 +2699,8 @@ def _main(argv: list[str], project: Path | None = None) -> int:
                         requirements_constraints=docker_constraints,
                         file_kinds=docker_kinds,
                         requirements_line_files=docker_line_files,
+                        # Each file is named by its path in the build context, as its COPY line writes it (#826).
+                        label_root=Path(args.dockerfile_context or Path(args.dockerfile).parent),
                     )
                     if args.inputs
                     else []
