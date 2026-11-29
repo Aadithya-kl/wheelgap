@@ -183,10 +183,15 @@ compound commands, and index options on a `-r FILE` or `uv pip install` line are
 **`uv pip install` flags.** `--system` (or an earlier `ENV UV_SYSTEM_PYTHON=1` or
 `=true`) is required: without it uv installs into a virtual environment. Any other flag is an error, pip's own among
 them (`--no-input`, `--disable-pip-version-check`, `--root-user-action`, `--prefer-binary`, `--no-compile`,
-`--progress-bar`, `--no-warn-script-location`, `--no-color`, `--retries`, `--timeout`).
+`--progress-bar`, `--no-warn-script-location`, `--no-color`, `--retries`, `--timeout`). **After 0.14.0**, so is
+a flag given twice before `install` or twice after it, under one name or two of its aliases (`--reinstall
+--reinstall`, `--compile --compile-bytecode`, `-U --upgrade`), since uv exits on it; only the list flags (`-r`,
+`-c`, `--*-package NAME`) and `-q` / `-v` may repeat. Once before `install` and once after it is fine (`uv pip -q
+install -q`).
 
 | Flag | Read |
 | --- | --- |
+| `--system` | Required (or `UV_SYSTEM_PYTHON`, above) |
 | `-r FILE` / `--requirement FILE` and `-c FILE` / `--constraint FILE` (uv also spells them `--requirements`, `--constraints`) | Only `*.txt` or `*.in` files: uv reads other names as locks, scripts or projects |
 | `--no-cache`, `--no-cache-dir`, `--upgrade` / `-U`, `-q` / `--quiet` (also `-qq` and further repetitions), `--compile-bytecode` (and its alias `--compile`), `--no-progress`, `--reinstall` (the same requirements are installed again), `--refresh` (cached data is only revalidated), `--break-system-packages`, `--strict` (it only warns after the install), `--no-python-downloads`, `--system-certs`, `--no-deps` | Taken with no value |
 | `-v` / `--verbose` (also `-vv` and further repetitions) | Output alone; repeatable, but uv exits when quiet and verbose are together before `install` or together after it |
@@ -206,7 +211,9 @@ relock, and the copied lock may then not be what the image gets. `--no-dev`, `--
 `--reinstall`, `--refresh`, `--inexact`, `--link-mode`, `--output-format`, `--color`, `--keyring-provider`,
 `--no-editable-package`, `--refresh-package` and `--reinstall-package` with uv's values, and the harmless global
 flags may join it after `sync`; a global flag before the subcommand (`uv --quiet sync --locked`) is an error, and
-so is every other flag, since it may change the installed set.
+so is every other flag, since it may change the installed set. **After 0.14.0**, a flag given twice is an error
+too, under one name or two of its aliases (`--locked --locked`, `--compile --compile-bytecode`), since uv exits on
+it; only the `--*-package NAME` flags and `-q` / `-v` may repeat.
 
 | Flag | Read |
 | --- | --- |
@@ -353,7 +360,7 @@ wheelgap reads, in an earlier `RUN` or earlier on the same one.
 | `pip install .`, `./pkg`, `-e .`, a wheel or sdist file | The project itself isn't read yet (reading its `pyproject.toml` is planned) | Install from a requirements file |
 | A URL or `NAME @ URL` | A file from a URL isn't PyPI's, and only PyPI is checked. The text isn't echoed, since a URL may hold credentials | If the package is on PyPI, pin it by name |
 | `-i` / `--index-url`, `--extra-index-url`, `-f` / `--find-links`, `--no-index`, `--trusted-host` (and uv's `--index`, `--default-index`) | The files on another index can differ from PyPI's, and only PyPI is checked. A requirements *file* with such a line is still read against PyPI alone today, a known gap that isn't copied here | Check the other index's files on the command line instead |
-| Any other `pip install` flag — `--require-hashes`, `--pre`, `--only-binary`, `--user`, `--target`, `--ignore-installed`, `-e`, combined short flags such as `-Uq`, `--requirement=FILE` — or a value pip doesn't take (`--progress-bar pretty`); on a `uv pip install` line, any flag not in the uv table above, pip's own among them | It may change what the installer picks, or make it exit | Drop the flag if the build doesn't need it; write `--requirement=FILE` as `-r FILE` and a combined flag such as `-Uq` as `-U -q` |
+| Any other `pip install` flag — `--require-hashes`, `--pre`, `--only-binary`, `--user`, `--target`, `--ignore-installed`, `-e`, combined short flags such as `-Uq`, `--requirement=FILE` — or a value pip doesn't take (`--progress-bar pretty`); on a `uv pip install` line, any flag not in the uv table above, pip's own among them, or (**after 0.14.0**) one given twice where uv exits on it | It may change what the installer picks, or make it exit | Drop the flag if the build doesn't need it; write `--requirement=FILE` as `-r FILE` and a combined flag such as `-Uq` as `-U -q` |
 | A `uv pip install` without `--system` (or an earlier `ENV UV_SYSTEM_PYTHON=1`) | uv then installs into a virtual environment, not the image's Python | Add `--system` |
 | `pip uninstall`/`download`/`config`, `uv sync` in another form than `--locked` or `--frozen` (optionally `--no-dev`, `--no-install-project`, `--no-install-workspace`, `--no-install-local`, `--no-editable`, `--compile-bytecode`/`--compile`, `--reinstall`, `--refresh`, `--inexact`, `--link-mode`, `--output-format`, `--color`, `--keyring-provider`, `--no-editable-package`, `--refresh-package` or `--reinstall-package`, **after 0.14.0**) and every other `uv` command (`uv add`, `uv pip sync`), `poetry`, `pdm`, `pipenv`, `conda`, `mamba`, `pipx`, `easy_install`, `hatch`, `pixi`, `python setup.py` | Python packages installed a way that isn't read | Install with `pip install -r` or `uv pip install --system -r`, or sync with `uv sync --locked` |
 | A `uv.lock` or `pyproject.toml` no `COPY` brings before a `uv sync` line, or any `COPY --from` before it other than uv's own `/uv /uvx` (whose files wheelgap can't read), the two from different folders of the build context, or a cache or tmpfs mount over them | The image's pair may not be one project, or the build may read another file than the one on disk | `COPY` the lock and `pyproject.toml` in together, from beside each other in the build context |

@@ -10,7 +10,7 @@
         "version": {"type": "string", "description": "The wheelgap version that produced this report."},
         "sources": {
             "type": "array",
-            "description": "Labels of the inputs that were checked (lockfiles, requirements files, or package names): a file's name, or for the one input found in a directory's subfolder its path in that directory, with / separators.",
+            "description": "Labels of the inputs that were checked (lockfiles, requirements files, or package names): a file's name, or for the one input found in a directory's subfolder its path in that directory, and for inputs that would share a label (two requirements.txt in different folders) each one's path from the current folder, with / separators.",
             "items": {"type": "string"}
         },
         "dockerfile_inputs": {

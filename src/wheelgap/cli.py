@@ -2699,6 +2699,9 @@ def _main(argv: list[str], project: Path | None = None) -> int:
                         requirements_constraints=docker_constraints,
                         file_kinds=docker_kinds,
                         requirements_line_files=docker_line_files,
+                        # The header and --fix name each file by its path in the build context, as its COPY line
+                        # writes it (#826); --json's sources keeps the file's name.
+                        label_root=Path(args.dockerfile_context or Path(args.dockerfile).parent),
                     )
                     if args.inputs
                     else []
@@ -3210,7 +3213,7 @@ def _main(argv: list[str], project: Path | None = None) -> int:
     source_labels = [s.label for s in sources]
     install_sites = {path: f"{args.dockerfile}:{line}" for line, path in installs}
     display_labels = [
-        f"{source.label} ({install_sites[source.path]})" if source.path in install_sites else source.label
+        f"{source.shown} ({install_sites[source.path]})" if source.path in install_sites else source.shown
         for source in sources
     ]
     row_notes: RowNotes = {}
