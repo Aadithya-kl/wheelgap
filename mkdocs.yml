@@ -99,31 +99,34 @@ nav:
       - Comparing two lockfiles: diff.md
       - Recipes: recipes.md
       - Where wheelgap differs from pip and uv: differences.md
+  # Two entries in the sidebar: the overview, and the projects as a nested section that starts collapsed, so the
+  # guides aren't buried under them. (No navigation.indexes: Material doesn't support it with toc.integrate.)
   - Case studies:
       - Overview: case-studies/index.md
-      - mitmproxy: case-studies/mitmproxy.md
-      - FastAPI: case-studies/fastapi.md
-      - Buzz: case-studies/buzz.md
-      - Aider: case-studies/aider.md
-      - pydantic: case-studies/pydantic.md
-      - HERD: case-studies/herd.md
-      - Textual: case-studies/textual.md
-      - Poetry: case-studies/poetry.md
-      - Fava: case-studies/fava.md
-      - Typer: case-studies/typer.md
-      - PDM: case-studies/pdm.md
-      - Streamlit: case-studies/streamlit.md
-      - Litestar: case-studies/litestar.md
-      - FastMCP: case-studies/fastmcp.md
-      - Pydantic AI: case-studies/pydantic-ai.md
-      - LangGraph: case-studies/langgraph.md
-      - LangChain Core: case-studies/langchain.md
-      - MCP Python SDK: case-studies/mcp-python-sdk.md
-      - Prefect: case-studies/prefect.md
-      - urllib3: case-studies/urllib3.md
-      - dlt: case-studies/dlt.md
-      - Home Assistant Core: case-studies/home-assistant.md
-      - OnlineJudge: case-studies/onlinejudge.md
+      - The projects:
+          - mitmproxy: case-studies/mitmproxy.md
+          - FastAPI: case-studies/fastapi.md
+          - Buzz: case-studies/buzz.md
+          - Aider: case-studies/aider.md
+          - pydantic: case-studies/pydantic.md
+          - HERD: case-studies/herd.md
+          - Textual: case-studies/textual.md
+          - Poetry: case-studies/poetry.md
+          - Fava: case-studies/fava.md
+          - Typer: case-studies/typer.md
+          - PDM: case-studies/pdm.md
+          - Streamlit: case-studies/streamlit.md
+          - Litestar: case-studies/litestar.md
+          - FastMCP: case-studies/fastmcp.md
+          - Pydantic AI: case-studies/pydantic-ai.md
+          - LangGraph: case-studies/langgraph.md
+          - LangChain Core: case-studies/langchain.md
+          - MCP Python SDK: case-studies/mcp-python-sdk.md
+          - Prefect: case-studies/prefect.md
+          - urllib3: case-studies/urllib3.md
+          - dlt: case-studies/dlt.md
+          - Home Assistant Core: case-studies/home-assistant.md
+          - OnlineJudge: case-studies/onlinejudge.md
   - Reports:
       - Python 3.15 readiness (Nov 2026): reports/python-3-15.md
   - Integrations:

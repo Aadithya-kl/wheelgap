@@ -586,3 +586,44 @@ body tr:hover {
 .md-search-result mark { color: var(--wg-accent); }
 .md-search-result__teaser,
 .md-search-result__terms { color: var(--wg-muted); }
+/* ==========================================================================
+   The home page's "Try it in your browser" card (docs/index.md), right under the uvx command: the words, and the
+   button beside them (under them on a phone). Sizes in px, on the 16px body text's scale.
+   ========================================================================== */
+
+.md-typeset .wg-try {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 20px;
+  align-items: center;
+  /* The tracker's box that sends a reader to the repo checker, as the notes above are. */
+  margin: 24px 0;
+  padding: 14px 16px;
+  border: 1px solid var(--wg-line);
+  border-left: 4px solid var(--wg-accent);
+  border-radius: var(--wg-radius);
+  background: var(--wg-surface);
+}
+.md-typeset .wg-try p { grid-column: 1; margin: 0; color: var(--wg-muted); font-size: 16px; line-height: 1.55; }
+.md-typeset .wg-try .wg-try-title { color: var(--wg-text); font-size: 16px; font-weight: 700; line-height: 1.55; }
+.md-typeset .wg-try p:last-child { grid-column: 2; grid-row: 1 / span 2; }
+.md-typeset .wg-try .wg-try-button {
+  display: inline-block;
+  padding: 10px 18px;
+  border-radius: var(--wg-radius-sm);
+  background: var(--wg-navy);
+  color: var(--wg-surface);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  text-decoration: none;
+}
+.md-typeset .wg-try .wg-try-button:hover,
+.md-typeset .wg-try .wg-try-button:focus { background: var(--wg-navy-dark); color: var(--wg-surface); }
+.md-typeset .wg-try .wg-try-button:focus-visible { outline: 2px solid var(--wg-amber); outline-offset: 2px; }
+
+@media (max-width: 719px) {
+  .md-typeset .wg-try { grid-template-columns: minmax(0, 1fr); }
+  .md-typeset .wg-try p:last-child { grid-column: 1; grid-row: auto; margin-top: 8px; }
+}
