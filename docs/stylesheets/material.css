@@ -404,6 +404,14 @@ html { scroll-padding-top: 0; }
   border-top: 0;
 }
 .md-typeset table:not([class]) td { border-top: 1px solid var(--wg-line); }
+/* Words and code stay whole in a cell (Material lets code break anywhere, which crushes a narrow table): a table too
+   wide for the screen scrolls sideways in its wrapper instead. */
+.md-typeset table:not([class]) td,
+.md-typeset table:not([class]) th,
+.md-typeset table:not([class]) code {
+  word-break: normal;
+  overflow-wrap: break-word;
+}
 .md-typeset table:not([class]) tbody tr:hover,
 body tr:hover {
   background-color: transparent;
