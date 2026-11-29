@@ -35,7 +35,6 @@ theme:
   font: false
   features:
     - content.code.copy
-    - navigation.indexes
     - navigation.sections
     - navigation.top
     - search.highlight
@@ -98,8 +97,8 @@ nav:
       - Comparing two lockfiles: diff.md
       - Recipes: recipes.md
       - Where wheelgap differs from pip and uv: differences.md
-  # One entry in the sidebar: the section's title opens the overview (navigation.indexes), and the projects are a
-  # nested section that starts collapsed, so the guides aren't buried under them.
+  # Two entries in the sidebar: the overview, and the projects as a nested section that starts collapsed, so the
+  # guides aren't buried under them. (No navigation.indexes: Material doesn't support it with toc.integrate.)
   - Case studies:
       - Overview: case-studies/index.md
       - The projects:
