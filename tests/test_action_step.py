@@ -1,5 +1,6 @@
-"""The GitHub Action's compare-to step (#201), run as GitHub runs it: the `run:` block from action.yml under
-`bash -e`, in a git checkout of the fixture lockfiles, with stub `pipx`, `python3` and `gh` on PATH.
+"""The GitHub Action's compare-to step (#201), run as GitHub runs it: the script the step runs
+(scripts/action_compare_step.sh) under `bash -e`, in a git checkout of the fixture lockfiles, with stub `pipx`,
+`python3` and `gh` on PATH.
 
 The `pipx` stub runs this wheelgap with the network patched out; `gh` only logs its calls and answers from
 environment variables. Both, and `python3`, record it if the token ever reaches them through the environment.
@@ -26,17 +27,26 @@ TOKEN = "s3cr3t-token-value"
 ARGS = "uv.lock -p 3.13 -t linux-x86_64,musl-aarch64"
 
 
-def step_script() -> str:
-    """The compare step's `run: |` block from action.yml, dedented."""
+def step_run(marker: str) -> str:
+    """The `run:` line of the action.yml step whose lines include `marker`."""
     lines = (ROOT / "action.yml").read_text(encoding="utf-8").splitlines()
-    start = lines.index("      id: compare")
-    run = next(i for i in range(start, len(lines)) if lines[i] == "      run: |")
-    body = []
-    for line in lines[run + 1 :]:
-        if line and not line.startswith("        "):
-            break
-        body.append(line[8:])
-    return "\n".join(body) + "\n"
+    start = lines.index(marker)
+    return next(lines[i] for i in range(start, len(lines)) if lines[i].startswith("      run: "))
+
+
+def step_script() -> str:
+    """The compare step's script, which action.yml runs from a file so the log doesn't show it."""
+    return (ROOT / "scripts" / "action_compare_step.sh").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("marker", "script"),
+    [("    - name: Run wheelgap", "action_check_step.sh"), ("      id: compare", "action_compare_step.sh")],
+)
+def test_each_step_runs_its_script_as_github_runs_a_run_block(marker, script):
+    # GitHub runs `shell: bash` as `bash --noprofile --norc -eo pipefail {0}`; a bash running a file reads no profile
+    # or rc file anyway. The step's log then shows this one line, not the script (and its env).
+    assert step_run(marker) == f'      run: bash -eo pipefail "$GITHUB_ACTION_PATH/scripts/{script}"'
 
 
 STUBS = {
@@ -483,16 +493,8 @@ def test_summary_false_skips_the_summary_but_not_the_output(run):
 
 
 def run_step_script() -> str:
-    """The first step's `run: |` block — the lockfile or --dist check — dedented."""
-    lines = (ROOT / "action.yml").read_text(encoding="utf-8").splitlines()
-    start = lines.index("    - name: Run wheelgap")
-    run = next(i for i in range(start, len(lines)) if lines[i] == "      run: |")
-    body = []
-    for line in lines[run + 1 :]:
-        if line and not line.startswith("        "):
-            break
-        body.append(line[8:])
-    return "\n".join(body) + "\n"
+    """The first step's script: the lockfile or --dist check."""
+    return (ROOT / "scripts" / "action_check_step.sh").read_text(encoding="utf-8")
 
 
 @pytest.fixture
