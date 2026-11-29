@@ -6,6 +6,47 @@ Python is checked.
 
 ## GitHub Action
 
+Copy this workflow as it is; it works in public and private repositories:
+
+```yaml
+# .github/workflows/wheelgap.yml
+name: wheelgap
+on: pull_request
+permissions:
+  contents: read
+  pull-requests: write  # for the comment only
+jobs:
+  wheels:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # the base branch's lockfile is read from git
+          persist-credentials: false
+      - uses: wheelgap/wheelgap@v0.14.0
+        with:
+          args: uv.lock -p 3.13 -t linux-x86_64,linux-aarch64  # your lockfile, Pythons and platforms
+          compare-to: base  # fail only on gaps this pull request adds or makes worse
+          comment: true  # one comment when something got worse, edited on later pushes
+```
+
+A pull request fails only when it adds a package with a gap or makes one worse (a wheel that becomes a source build),
+for example a dependency bump that drops ARM wheels. Gaps your main branch already has don't fail anything, so there's
+nothing to [`--ignore`](cli.md#ignore): only the new or worse ones are listed on the run's summary page, and
+`comment: true` posts them on the pull request once, then edits that comment. A pull request that changes nothing it
+checks passes with no comment. For a summary-only gate, drop `comment: true` and `pull-requests: write`.
+[Below](#compare-to) has the details.
+
+- `on: pull_request`: `compare-to: base` compares the pull request with its base branch, so it needs that event.
+- `fetch-depth: 0` gives git the base branch's lockfile. A private repository needs it with
+  `persist-credentials: false`, which keeps the token out of the checkout, since the base commit can't be fetched
+  later without one.
+- `args` starts with the lockfile, then only `-p`, `-t` and the other target options ([below](#compare-to)). Pass
+  `-p` explicitly: otherwise the runner's own Python is checked.
+
+To check the whole lockfile instead, leave out `compare-to` and `comment` (and add `push` to `on:` to check your main
+branch too):
+
 ```yaml
 - uses: actions/checkout@v7
 - uses: wheelgap/wheelgap@v0.14.0
@@ -13,8 +54,8 @@ Python is checked.
     args: uv.lock -p 3.13 -t linux-x86_64,linux-aarch64
 ```
 
-The job fails when a dependency would build from source on a target you ship, for example when a dependency bump
-drops ARM wheels. The gap table also goes to the run's summary page.
+That job fails when a dependency would build from source on a target you ship, whether or not the change added it.
+The gap table also goes to the run's summary page.
 
 | input | default | meaning |
 | --- | --- | --- |
@@ -51,6 +92,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          fetch-depth: 0  # the base branch's lockfile is read from git
           persist-credentials: false
       - uses: wheelgap/wheelgap@v0.14.0
         with:
@@ -135,6 +177,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0  # the base branch's lockfile is read from git
           persist-credentials: false
       # The fix input needs the release after 0.14.0: until then, pin a commit of main by its full SHA.
       - uses: wheelgap/wheelgap@v0.14.0

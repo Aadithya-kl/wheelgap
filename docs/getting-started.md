@@ -5,7 +5,7 @@
 With [uv](https://docs.astral.sh/uv/), nothing needs installing:
 
 ```bash
-uvx wheelgap
+uvx wheelgap@latest
 ```
 
 Or with pipx:
@@ -24,8 +24,8 @@ requirements file it finds under another name or in a subfolder, and a note says
 several to choose from it lists them as commands instead of picking one. You can also pass a file,
 a directory, or package names. [Inputs](inputs.md#which-file-is-read) has the details.
 
-`uvx wheelgap` can reuse an older copy that uv installed or cached. Run `uvx wheelgap@latest` for the newest release,
-or pin one (`uvx wheelgap@0.14.0`) when the result must not change between runs.
+`@latest` makes uv fetch the newest release: plain `uvx wheelgap` can reuse an older copy that uv installed or
+cached. Pin one (`uvx wheelgap@0.14.0`) when the result must not change between runs.
 
 ## Pick your Python and platforms
 

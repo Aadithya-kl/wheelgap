@@ -7,7 +7,7 @@ Python 3.14t). It tells you which packages pip or uv will have to compile from s
 all.
 
 ```bash
-uvx wheelgap uv.lock -p 3.13 -t linux-aarch64,musl-aarch64
+uvx wheelgap@latest uv.lock -p 3.13 -t linux-aarch64,musl-aarch64
 ```
 
 <aside class="wg-try" aria-labelledby="try-in-your-browser">
