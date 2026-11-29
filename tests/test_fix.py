@@ -1510,6 +1510,88 @@ def test_fix_names_same_named_inputs_by_their_paths(capsys, fake_pypi, gap_wheel
     ]
 
 
+@pytest.mark.parametrize(
+    ("cwd", "shown"),
+    [
+        (".", ["a/requirements.txt", "b/req.txt", "b/requirements.txt"]),
+        ("a", ["requirements.txt", "../b/req.txt", "../b/requirements.txt"]),
+    ],
+)
+def test_fix_names_an_included_file_that_shares_a_label_with_an_input(
+    capsys, fake_pypi, gap_wheels, tmp_path, monkeypatch, cwd, shown
+):
+    # #861: b/req.txt includes b/requirements.txt, whose label was the same as the input a/requirements.txt's. Both
+    # files named "requirements.txt" printed the same line, and neither said which file it meant.
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    (tmp_path / "a" / "requirements.txt").write_text("fixme==1.0\n", encoding="utf-8")
+    (tmp_path / "b" / "req.txt").write_text("-r requirements.txt\n", encoding="utf-8")
+    (tmp_path / "b" / "requirements.txt").write_text("fixme==1.0\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path / cwd)
+    inputs = [str(tmp_path / "a" / "requirements.txt"), str(tmp_path / "b" / "req.txt")]
+    args = [*inputs, "-p", "3.14t", "-t", "win-arm64", "--fix"]
+    _, out, _ = run(capsys, *args)
+    assert f"In {shown[0]}, change the pins to fixme==1.3.\n" in out
+    assert f"In {shown[2]}, change the pins to fixme==1.3.\n" in out
+    assert out.count("change the pins to fixme==1.3.\n") == 2
+    _, data, _ = gap_wheels_json(capsys, *args)
+    assert data["sources"] == shown[:2]
+    assert [p["fix"]["win-arm64"]["how"] for p in data["packages"]] == [
+        f"In {shown[0]}, change the pins to fixme==1.3.",
+        f"In {shown[2]}, change the pins to fixme==1.3.",
+    ]
+
+
+def test_fix_keeps_labels_when_one_file_is_read_twice(capsys, fake_pypi, gap_wheels, tmp_path, monkeypatch):
+    # #861: a file reached twice (by two includes, and as an input of its own) is one file, not two with the same label,
+    # so the inputs keep their names.
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / "req.txt").write_text("-r a.txt\n-r b.txt\n", encoding="utf-8")
+    (proj / "a.txt").write_text("-r common.txt\n", encoding="utf-8")
+    (proj / "b.txt").write_text("-r common.txt\n", encoding="utf-8")
+    (proj / "common.txt").write_text("fixme==1.0\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    _, data, _ = gap_wheels_json(capsys, "proj/req.txt", "proj/common.txt", "-p", "3.14t", "-t", "win-arm64", "--fix")
+    assert data["sources"] == ["req.txt", "common.txt"]
+
+
+def test_fix_keeps_labels_when_only_a_constraints_file_shares_a_name(
+    capsys, fake_pypi, gap_wheels, tmp_path, monkeypatch
+):
+    # #861: --fix names a -c file through the input that reads it, never by its own name, so it can't clash.
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    (tmp_path / "a" / "requirements.txt").write_text("fixme==1.0\n", encoding="utf-8")
+    (tmp_path / "b" / "req.txt").write_text("-c requirements.txt\nfixme==1.0\n", encoding="utf-8")
+    (tmp_path / "b" / "requirements.txt").write_text("fixme==1.0\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    args = ["a/requirements.txt", "b/req.txt", "-p", "3.14t", "-t", "win-arm64", "--fix"]
+    _, data, _ = gap_wheels_json(capsys, *args)
+    assert data["sources"] == ["requirements.txt", "req.txt"]
+
+
+def test_fix_relabels_until_no_two_files_share_a_label(capsys, fake_pypi, gap_wheels, tmp_path, monkeypatch):
+    # #861: naming a/x.txt by its path names its include a/requirements.txt, which is also how c/y.txt's include
+    # (c/a/requirements.txt) was labelled, so c/y.txt is named by its path too.
+    for folder in ("a", "b", "c/a"):
+        (tmp_path / folder).mkdir(parents=True)
+    (tmp_path / "a" / "x.txt").write_text("-r requirements.txt\n", encoding="utf-8")
+    (tmp_path / "a" / "requirements.txt").write_text("fixme==1.0\n", encoding="utf-8")
+    (tmp_path / "b" / "requirements.txt").write_text("fixme==1.0\n", encoding="utf-8")
+    (tmp_path / "c" / "y.txt").write_text("-r a/requirements.txt\n", encoding="utf-8")
+    (tmp_path / "c" / "a" / "requirements.txt").write_text("fixme==1.0\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    args = ["a/x.txt", "b/requirements.txt", "c/y.txt", "-p", "3.14t", "-t", "win-arm64", "--fix"]
+    _, data, _ = gap_wheels_json(capsys, *args)
+    assert data["sources"] == ["a/x.txt", "b/requirements.txt", "c/y.txt"]
+    assert sorted(p["fix"]["win-arm64"]["how"] for p in data["packages"]) == [
+        "In a/requirements.txt, change the pins to fixme==1.3.",
+        "In b/requirements.txt, change the pins to fixme==1.3.",
+        "In c/a/requirements.txt, change the pins to fixme==1.3.",
+    ]
+
+
 def test_fix_names_a_dockerfile_input_by_its_path_in_the_build_context(
     capsys, fake_pypi, gap_wheels, tmp_path, monkeypatch
 ):

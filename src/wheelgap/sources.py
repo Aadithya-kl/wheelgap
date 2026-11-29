@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import posixpath
 import re
 import shlex
 import subprocess
@@ -308,6 +309,10 @@ class Source:
     # (a key of READERS), for --github-annotations.
     path: Path | None = None
     kind: str | None = None
+    # A requirements file: every file read for it, itself and each file a -r or -c line includes, as the paths they
+    # were named by. --fix names an include by its path from this file's folder, so load_inputs reads these to keep
+    # two files from ending up with the same label (#861).
+    read_files: tuple[Path, ...] = ()
     # The input names no index but PyPI, so a package this run found on pypi.org is a PyPI package (for --conda-forge,
     # which sends only such names). False when unsure: lockfiles rely on each package's registry instead.
     pypi_only: bool = False
@@ -3262,6 +3267,7 @@ def parse_requirements(
     req_lines: list[str] = []
     compiler_signs: list[str] = []
     ignored_options: dict[tuple[Path, str], str] = {}
+    read_files: list[Path] = []
     pkgs: list[Package] = []
     for constraint_path in constraint_paths:
         # What it returns is the requirements of a -r inside the constraints file (pip's rule): keep them, as
@@ -3277,6 +3283,7 @@ def parse_requirements(
                 req_lines=req_lines,
                 compiler_signs=compiler_signs,
                 ignored_options=ignored_options,
+                read_files=read_files,
             )
         )
     own = Path(os.path.abspath(path))
@@ -3293,6 +3300,7 @@ def parse_requirements(
                     req_lines=req_lines,
                     compiler_signs=compiler_signs,
                     ignored_options=ignored_options,
+                    read_files=read_files,
                 )
             )
         else:
@@ -3301,6 +3309,7 @@ def parse_requirements(
     source = _finalize_requirements(
         path, pkgs, constraints, index_options + shared, format_control, req_lines, compiler_signs
     )
+    source.read_files = tuple(read_files)
     source.index_options = _index_option_names(index_options)
     source.line_index_options = [(name, _index_option_names(lines)) for name, lines in line_index_options]
     source.ignored_options = list(ignored_options.values())
@@ -3613,6 +3622,7 @@ def _read_requirements(
     stack: list[Path] | None = None,
     raw_lines: list[str] | None = None,
     ignored_options: dict[tuple[Path, str], str] | None = None,
+    read_files: list[Path] | None = None,
 ) -> list[Package]:
     """`index_options` collects the lines that may point pip at another index: index options (--index-url,
     --extra-index-url, --find-links, --no-index).
@@ -3620,7 +3630,8 @@ def _read_requirements(
     `--hash` options and `# via` comments that mark pip-compile output, in requirement files only.
     `stack` is the chain of files being read, `-r` and `-c` together, as pip keeps it: by the path each
     file was named with. `ignored_options` collects the options pip ignores after a requirement, once per file and
-    option, keyed by (resolved file, option), each a `path:line: ...` note.
+    option, keyed by (resolved file, option), each a `path:line: ...` note. `read_files` collects every file read,
+    this one included, each as the path it was named by.
 
     A file is read through the folder it was named in (`os.path.abspath`, no symlink resolution), as pip
     reads it, so an include in a symlinked file resolves against the link's folder, not the target's.
@@ -3631,6 +3642,8 @@ def _read_requirements(
     folder of the new name."""
     path = Path(os.path.abspath(path))
     resolved = path.resolve()
+    if read_files is not None and not constraint:  # --fix names a -c file through the input, never by its own label
+        read_files.append(path)
     if stack is None:
         stack = []
     already_seen = resolved in seen[constraint]
@@ -3710,6 +3723,7 @@ def _read_requirements(
                         compiler_signs,
                         stack=stack,
                         ignored_options=ignored_options,
+                        read_files=read_files,
                     )
                 except OSError as e:  # the constraints file itself: one it includes is a SourceError by now
                     raise _include_error(path, number, line, e, stack) from e
@@ -3731,6 +3745,7 @@ def _read_requirements(
                         compiler_signs,
                         stack,
                         ignored_options=ignored_options,
+                        read_files=read_files,
                     )
                 except OSError as e:  # the included file itself: one it includes is a SourceError by now
                     raise _include_error(path, number, line, e, stack) from e
@@ -5072,7 +5087,7 @@ def load_inputs(
     A file input is labelled by its name. With `label_root` (--dockerfile-inputs: the build context) it's shown by its
     path there (reqs/requirements.txt), as the COPY line writes it (Source.shown_label). Inputs whose labels would be
     the same (two requirements.txt in different folders) are labelled by their paths from the current folder instead
-    (#826)."""
+    (#826); so is an input whose label a file it includes also has (#861)."""
     if environment == "":
         raise SourceError("--environment needs a name")
     sources: list[Source] = []
@@ -5099,14 +5114,47 @@ def load_inputs(
         sources.append(adhoc)
     if environment is not None and not any(s.kind == "pixi" for s in sources):
         raise SourceError("--environment applies to pixi.lock inputs only")
-    seen: dict[str, int] = {}
-    for s in sources:
-        if s.path is not None:
-            seen[s.label] = seen.get(s.label, 0) + 1
-    for s in sources:
-        if s.path is not None and seen[s.label] > 1:
+    # An input is labelled by its name, and a requirements file names each file it includes by that file's path from
+    # its folder. Two different files can still come out with the same label: an include and another input (#861), not
+    # only two inputs (#826), so every file a source reads is counted here, not only the inputs themselves. A file read
+    # twice (two includes of it, or an input another input includes) is still one file, so each label keeps a set.
+    # Relabelling an input puts a folder in its includes' labels, which can clash with another source's include, so this
+    # repeats until no clash is left (each pass relabels at least one source, once).
+    relabelled: set[int] = set()
+    while True:
+        labelled: dict[str, set[str]] = {}
+        for s in sources:
+            for label, file in _source_files(s):
+                labelled.setdefault(label, set()).add(file)
+        clashing = [
+            i
+            for i, s in enumerate(sources)
+            if i not in relabelled and any(len(labelled[label]) > 1 for label, _ in _source_files(s))
+        ]
+        if not clashing:
+            return sources
+        for i in clashing:
+            s = sources[i]
+            assert s.path is not None  # _source_files only names files
             s.label = _relative_label(s.path, Path.cwd()) or s.path.absolute().as_posix()
-    return sources
+            relabelled.add(i)
+
+
+def _source_files(source: Source) -> list[tuple[str, str]]:
+    """Every file `source` reads, with the label it's shown by: the input itself, then each file a requirements file
+    includes with -r or -c, labelled as --fix names it (the include's path from the input's folder). `source.path` is
+    None for package names on the command line, which have no file."""
+    if source.path is None:
+        return []
+    top = Path(os.path.abspath(source.path))
+    folder = posixpath.dirname(source.label)
+    files = [(source.label, str(top))]
+    for path in source.read_files:
+        if path == top:
+            continue
+        origin = _shown(path, [top])
+        files.append((posixpath.normpath(posixpath.join(folder, origin)) if folder else origin, str(path)))
+    return files
 
 
 def _relative_label(path: Path, root: Path) -> str | None:
