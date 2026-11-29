@@ -1500,14 +1500,70 @@ def test_fix_names_same_named_inputs_by_their_paths(capsys, fake_pypi, gap_wheel
     args = [*inputs, "-p", "3.14t", "-t", "win-arm64", "--fix"]
     _, out, _ = run(capsys, *args)
     assert f" · {shown[0]} + {shown[1]} · " in out
-    assert f"In {shown[0]}, change the pins to fixme==1.3.\n" in out
-    assert f"In {shown[2]}, change the pins to fixme==1.3.\n" in out
+    # One line names both (#868); --json's `how` stays each input's own.
+    assert f"In {shown[0]} and {shown[2]}, change the pins to fixme==1.3.\n" in out
     _, data, _ = gap_wheels_json(capsys, *args)
     assert data["sources"] == shown[:2]  # the same key, a more precise value
     assert [p["fix"]["win-arm64"]["how"] for p in data["packages"]] == [
         f"In {shown[0]}, change the pins to fixme==1.3.",
         f"In {shown[2]}, change the pins to fixme==1.3.",
     ]
+
+
+@pytest.mark.parametrize(
+    ("hashed", "how"),
+    [
+        (False, "In a/requirements.txt and b/requirements.txt, change the pins to fixme==1.3."),
+        (
+            True,
+            "a/requirements.txt and b/requirements.txt pin hashes, so instead of editing the pins to fixme==1.3, "
+            "regenerate each: pip-compile --upgrade-package fixme==1.3, or uv pip compile --upgrade-package "
+            "fixme==1.3 with the options you made it with.",
+        ),
+    ],
+)
+def test_fix_lists_and_counts_a_package_two_inputs_pin_once(
+    capsys, fake_pypi, gap_wheels, tmp_path, monkeypatch, hashed, how
+):
+    # #868: a package pinned at the same version in two inputs was counted twice ("2 can be fixed" for one line), and
+    # each file got its own copy of the same line. It's one gap and one line naming both files now.
+    monkeypatch.chdir(tmp_path)
+    hashes = f" --hash=sha256:{'cd' * 32}" if hashed else ""
+    for folder, text in {"a": f"fixme==1.0{hashes}\nnowheels==0.9{hashes}\n", "b": f"fixme==1.0{hashes}\n"}.items():
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "requirements.txt").write_text(text, encoding="utf-8")
+    args = ["a/requirements.txt", "b/requirements.txt", "-p", "3.14t", "-t", "win-arm64", "--fix"]
+    _, out, _ = run(capsys, *args)
+    assert f"\n{summary(2, 1, 0, 1, packages=2)}\n" in out
+    assert out.count(" -> 1.3: ") == 1 and out.count("fixme==1.3") == (3 if hashed else 1)
+    assert f"\n{how}\n" in out
+    _, out, _ = run(capsys, *args, "--markdown")
+    assert f"\n{summary(2, 1, 0, 1, packages=2)}\n" in out
+    assert out.count("- `fixme 1.0 -> 1.3`: win-arm64\n") == 1
+    assert "`a/requirements.txt` and `b/requirements.txt`" in out
+    _, data, _ = gap_wheels_json(capsys, *args)
+    # --json is unchanged: each input keeps its own entry, and fix_summary counts those entries.
+    assert data["fix_summary"]["gaps"] == 3
+    assert [(p["name"], p["fix"]["win-arm64"]["kind"]) for p in data["packages"]] == [
+        ("fixme", "upgrade"),
+        ("fixme", "upgrade"),
+        ("nowheels", "none"),
+    ]
+
+
+def test_fix_keeps_one_line_per_file_when_their_pins_differ(capsys, fake_pypi, gap_wheels, tmp_path, monkeypatch):
+    # #868: only the same line is merged; a file with more to change keeps its own line, and each names its file.
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "a.txt").write_text("fixme==1.0\n", encoding="utf-8")
+    (tmp_path / "b.txt").write_text("fixme==1.0\n", encoding="utf-8")
+    (tmp_path / "c.txt").write_text("fixme==1.0\nlaggard==1.0\n", encoding="utf-8")
+    (tmp_path / "d.txt").write_text("FixMe==1.0\n", encoding="utf-8")  # the same package, however it's spelt
+    _, out, _ = run(capsys, "a.txt", "b.txt", "c.txt", "d.txt", "-p", "3.14t", "-t", "win-arm64", "--fix")
+    assert f"\n{summary(2, 2, 0, 0, packages=2)}\n" in out
+    assert "\n  fixme 1.0 -> 1.3: win-arm64\n  laggard 1.0 -> 1.3: win-arm64\nIn " in out
+    assert "\nIn a.txt and b.txt, change the pins to fixme==1.3.\n" in out
+    assert "\nIn c.txt, change the pins to fixme==1.3, laggard==1.3.\n" in out
+    assert "\nIn d.txt, change the pins to FixMe==1.3.\n" in out
 
 
 @pytest.mark.parametrize(
@@ -1531,9 +1587,9 @@ def test_fix_names_an_included_file_that_shares_a_label_with_an_input(
     inputs = [str(tmp_path / "a" / "requirements.txt"), str(tmp_path / "b" / "req.txt")]
     args = [*inputs, "-p", "3.14t", "-t", "win-arm64", "--fix"]
     _, out, _ = run(capsys, *args)
-    assert f"In {shown[0]}, change the pins to fixme==1.3.\n" in out
-    assert f"In {shown[2]}, change the pins to fixme==1.3.\n" in out
-    assert out.count("change the pins to fixme==1.3.\n") == 2
+    # #872: the two files need the same change, so they share one line that names both of them.
+    assert f"In {shown[0]} and {shown[2]}, change the pins to fixme==1.3.\n" in out
+    assert out.count("change the pins to fixme==1.3.\n") == 1
     _, data, _ = gap_wheels_json(capsys, *args)
     assert data["sources"] == shown[:2]
     assert [p["fix"]["win-arm64"]["how"] for p in data["packages"]] == [
