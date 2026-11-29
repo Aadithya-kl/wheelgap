@@ -97,6 +97,53 @@ or `(via mcp +1)` when more than one does. The Action's PR comment shows the sam
 A requirements-file path with no name (`./pkg`, or `-e ./pkg` without `#egg=`) is matched by its path, so it shows up
 as a new package rather than as the one it replaced.
 
+### Behind a package that was already missing {#behind-missing}
+
+**After 0.14.0**, on a `uv.lock`, a gap doesn't count when every install that needs it already failed on that target
+before the change. A package is a *blocker* on a target when it's `missing` there (no wheel and no sdist, so nothing
+installs it) in both lockfiles, wherever it's installed. A new package with a gap, or a package that newly has a gap,
+doesn't count on that target when both hold:
+
+- every dependency path to it from the project, in the new lockfile, runs through a blocker;
+- every install that can reach it already needed one of those blockers in the old lockfile. An install is told by
+  where it starts: the project's dependencies (`uv sync --no-default-groups`), an extra (`--extra gpu`) or a
+  dependency group (`--only-group lint`). For each one with a path to the package, the old lockfile's install of it
+  must have needed the blocker.
+
+A torch bump that swaps the `nvidia-*-cu12` packages for CUDA 13 ones, where neither torch has a musl wheel, doesn't
+fail on `musl-x86_64`:
+
+```text
+Not counted, behind a package that already had no wheel or sdist on the target:
+nvidia-cublas (via torch) 13.1.1.3 (new)
+  musl-x86_64: ✗ missing, behind torch, which already had no wheel or sdist on musl-x86_64
+Every install on musl-x86_64 that needs these packages already needed torch, which has no wheel or sdist there in either lockfile, so it couldn't be installed there before this change either.
+Nothing got worse.
+```
+
+The rule only ever stops a gap from counting when it can show that:
+
+- The blocker must be missing on both sides. If the change gives torch a wheel there, what it now needs counts as
+  usual, and if the change makes torch missing, torch itself is worse.
+- A blocker an install didn't need before doesn't excuse anything in it. If torch was only in an extra, a dependency
+  group (even the default `dev` one) or another workspace member, and the change makes the project need it, what it
+  brings in counts: `uv sync` (or `uv sync --no-dev`) worked there before.
+- One path around the blockers is enough to count it: a package the project, an extra or a dependency group also
+  needs directly counts, and so does one that any other route reaches. Every edge of the lock is followed for this,
+  whatever its marker, except into packages the target doesn't install.
+- Only a gap the package didn't have before is excused: `source` → `missing` behind a blocker is still worse.
+- Where it can't be worked out, every gap counts as before: requirements files, `--deps` and Poetry 1.x locks (whose
+  project dependencies come from the `pyproject.toml` beside them, which could leave one out), a gap a workspace
+  member other than the project reaches (`uv sync --package` installs it alone), a virtual workspace, and a lock
+  with `conflicts`.
+
+These gaps are still shown, after the ones that count, with the target's verdict; `--json` lists them in
+`not_counted` and the targets in `blocked_targets`. They never make the exit code 1.
+
+**A limitation:** a gap excused this way is never counted later either. When a later change gives torch a musl wheel,
+the packages behind it that were already in the lock aren't new, so their gaps don't count then. To see every gap the
+lock has on a target, check it with `wheelgap uv.lock`.
+
 ## Fixes {#fix}
 
 **After 0.14.0**, `--fix` adds each listed gap's way out: what [`wheelgap NEW --fix`](cli.md#fix) says for that
@@ -129,9 +176,11 @@ it at that ref, if any), so its format is detected and read as usual. `PATH` is 
 - `targets`: each target's `label`, `python` and `platform`, as in the main command's `--json`; the per-target keys
   below are these labels;
 - `worse`: each package's `name`, its `old_versions` and `new_versions` lists, and `targets`, with `old_status` and
-  `new_status` for each target where it got worse;
+  `new_status` for each target where it got worse, leaving out the targets where that isn't counted
+  ([`not_counted`](#behind-missing));
 - `new`: each new package's `name`, its `versions` list, and `targets`, with the `status` for each target where it
-  has a gap;
+  has a gap, leaving out the targets where that isn't counted. A package is in `new` (or `worse`) for the targets
+  where its gap counts and in `not_counted` for the others, and only in `not_counted` when it counts on none;
 - `direct` (on `worse` and `new` entries, only when known): per target label, the direct dependencies that bring the
   package in; absent for a direct dependency or an input without a dependency graph;
 - `file` and `line` (on `worse` and `new` entries, **after 0.14.0**): where the package is written in NEW, as
@@ -144,7 +193,13 @@ it at that ref, if any), so its format is detected and read as usual. `PATH` is 
 - `not_compared` (**after 0.14.0**): the targets left out because either lockfile's `requires-python` (or a
   `pdm.lock`'s targets) leaves out their Python ([above](#what-counts-as-worse)), each with its `target` label, its `python`, the `sides` that leave
   it out (`old`, `new` or both; `["new"]` alone means the change dropped that Python) and a `reason`;
-- `summary`: the `worse` and `new` counts;
+- `not_counted` (**after 0.14.0**): the gaps that don't count because every install that needs them already needed a
+  package that was missing on that target ([above](#behind-missing)). Each entry is shaped like one in `new` or
+  `worse`, with `change` saying which (`"new"` or `"worse"`), and a `behind` list on each target naming the nearest
+  blockers on the way to it;
+- `blocked_targets` (**after 0.14.0**): each target with something in `not_counted`, with its `target` label, its
+  `blockers` and a `reason`;
+- `summary`: the `worse` and `new` counts, the entries of those two lists; `not_counted` isn't in them;
 - `fix` (on each target of `worse` and `new`, with `--fix`, **after 0.14.0**): that gap's way out, as `fix` in the
   main command's [`--json`](output.md#json) has it (`kind` `upgrade`, `gap_wheel` or `none`); absent for an `unknown`
   or skipped cell, which `--fix` has no answer for;

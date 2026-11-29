@@ -479,7 +479,10 @@ TOOLS: list[dict[str, Any]] = [
             " private index) counts as worse; 'unchecked' names packages unknown on both sides at the same version, "
             "and 'not_compared' the targets whose Python either lockfile's requires-python leaves out, which aren't "
             "compared and never count as worse: when ok is true, check not_compared too, since sides ['new'] means the "
-            "change dropped that Python (uv sync there now fails). "
+            "change dropped that Python (uv sync there now fails). 'not_counted' lists gaps that don't count because "
+            "every path to them runs through a package missing (no wheel or sdist) on that target in both lockfiles, "
+            "which every install that needs them already needed, so they're left out of 'new' and 'worse' there "
+            "('blocked_targets' names those packages per target). "
             "Pass the old lockfile as 'old' under its own file name, since the name says how to read it: e.g. `mkdir -p"
             " /tmp/old && git show HEAD:uv.lock > /tmp/old/uv.lock` (this works after the upgrade too, until it's "
             "committed). Unlike `wheelgap diff`, the project's [tool.wheelgap] settings don't apply: pass python, "
@@ -1002,6 +1005,7 @@ def _diff_lockfiles(args: dict[str, Any]) -> dict[str, Any]:
         targets = diff.lock_default_targets(paths, targets)[0]
     sides: list[dict[str, diff.Package]] = []
     sources = []
+    installed = None  # the NEW side's reachability, from add_skipped
     # As `wheelgap diff`: a Python a pdm.lock side's targets leave out isn't checked or compared.
     pdm_skip = diff.pdm_not_covered(
         [diff._pdm_lock_targets(Path(path)) for path in paths],
@@ -1025,11 +1029,18 @@ def _diff_lockfiles(args: dict[str, Any]) -> dict[str, Any]:
         except ValueError as e:  # malformed TOML or JSON, not UTF-8: the file's problem, not a bug here
             raise ToolError(f"{path}: {type(e).__name__}: {e}") from e
         packages = diff.merge(results, targets)
-        diff.add_skipped(packages, source, targets)
+        installed = diff.add_skipped(packages, source, targets)
         sides.append(packages)
         sources.append(source)
     # As `wheelgap diff` (#807): a target whose Python either lock's requires-python leaves out isn't compared.
-    report = diff.compare(sides[0], sides[1], targets, {**pdm_skip, **diff.not_covered(sources, targets)})
+    # As `wheelgap diff` (#808): a gap behind a package that was already missing on that target isn't counted.
+    report = diff.compare(
+        sides[0],
+        sides[1],
+        targets,
+        {**pdm_skip, **diff.not_covered(sources, targets)},
+        diff.behind_missing(sides[0], sides[1], sources[0], sources[1], targets, installed),
+    )
     data: dict[str, Any] = json.loads(diff.json_report(report, targets))
     del data["version"]  # the server's version is in its serverInfo (initialize's, or the result's _meta)
     data["ok"] = not report.worse and not report.new

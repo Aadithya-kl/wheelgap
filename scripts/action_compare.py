@@ -19,6 +19,9 @@ doesn't import wheelgap.
   listed after the counts with the reason, and never count as worse. A Python only the new lockfile leaves out is one
   the change dropped: its paragraph leads with "This change drops Python X.Y support", and the log gets a
   `::warning::` line naming only that version (checked to be one, never other text from the report).
+  Gaps `wheelgap diff` didn't count (its `not_counted`, #808: every install that needs them already needed a package
+  with no wheel or sdist on that target, its `blocked_targets`) get one paragraph per target after that, naming them in
+  a collapsed list, and never count as worse either; a comment whose only gaps are those isn't marked "Resolved.".
 - `pick` prints the id of this lockfile's comment from `gh api --paginate` output: the first one by `--login`
   (the token's own identity) whose body starts with the marker. Anyone else's comment is never edited.
 - `log` copies wheelgap's stderr to stdout with anything the Actions runner would run as a workflow command
@@ -261,6 +264,19 @@ def _valid(data: object) -> bool:
             return False
     if not isinstance(data.get("unchecked", []), list) or not isinstance(data.get("not_compared", []), list):
         return False
+    if not isinstance(data.get("not_counted", []), list) or not isinstance(data.get("blocked_targets", []), list):
+        return False
+    if not all(isinstance(e, dict) and isinstance(e.get("targets"), dict) for e in data.get("not_counted", [])):
+        return False
+    if not all(
+        isinstance(e, dict)
+        and isinstance(e.get("target"), str)
+        and isinstance(e.get("blockers"), list)
+        and e["blockers"]
+        and all(isinstance(name, str) for name in e["blockers"])
+        for e in data.get("blocked_targets", [])
+    ):
+        return False
     return all(
         isinstance(entry, dict)
         and isinstance(entry.get("target"), str)
@@ -319,6 +335,34 @@ def not_compared_lines(data: dict) -> list[str]:
     return out
 
 
+def not_counted_lines(data: dict) -> list[str]:
+    """Per target, the gaps `wheelgap diff` showed but didn't count (`not_counted`, #808): every install that needs
+    them already needed a package with no wheel or sdist there (`blocked_targets`). The packages are named in a
+    collapsed list."""
+
+    def joined(names: list[str], word: str) -> str:
+        return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} {word} {names[-1]}"
+
+    out = []
+    for entry in data.get("blocked_targets", []):
+        listed = [pkg for pkg in data.get("not_counted", []) if entry["target"] in pkg["targets"]]
+        blockers = [code(name) for name in entry["blockers"][:MAX_UNCHECKED]]
+        if len(entry["blockers"]) > MAX_UNCHECKED:
+            blockers.append(f"{len(entry['blockers']) - MAX_UNCHECKED} more")
+        n = len(listed)
+        names = ", ".join(code(pkg.get("name", "?")) for pkg in listed[:MAX_UNCHECKED])
+        if n > MAX_UNCHECKED:
+            names += f" and {n - MAX_UNCHECKED} more (<code>wheelgap diff</code> lists them all)"
+        out += [
+            f"<p>Not counted on {code(entry['target'])}: {n} package{'s' * (n != 1)} with gaps behind "
+            f"{joined(blockers, 'and')}. Every install there that needs them already needed {joined(blockers, 'or')}, "
+            "which has no wheel or sdist there in either lockfile, so it couldn't be installed before this change "
+            "either.</p>",
+            f"<details><summary>The {n} package{'s' * (n != 1)}</summary><p>{names}</p></details>",
+        ]
+    return out
+
+
 def load(path: str, exit_code: int) -> tuple[dict | None, str]:
     """The diff's report when it and the exit code agree, else None and why not (escaped)."""
     diff = "<code>wheelgap diff</code>"
@@ -361,11 +405,14 @@ def report(
     if data is None:
         return "\n".join([*header, f"<p>{compared_with} The check couldn't run: {problem}</p>", ""])
     listed = bool(data["worse"] or data["new"])
-    resolved = "<b>Resolved.</b> " if comment and not listed else ""
+    # Gaps that are only not counted (#808) aren't a fix of what the comment reported: no "Resolved." for them.
+    resolved = "<b>Resolved.</b> " if comment and not listed and not data.get("not_counted") else ""
     said = counts(len(data["worse"]), len(data["new"]), compared(data), bool(data.get("not_compared")))
     header.append(f"<p>{resolved}{compared_with} {said}</p>")
     if skipped := not_compared_lines(data):
         header += ["", *skipped]
+    if excused := not_counted_lines(data):
+        header += ["", *excused]
     footer = [""]
     unchecked = data.get("unchecked", [])
     if unchecked:

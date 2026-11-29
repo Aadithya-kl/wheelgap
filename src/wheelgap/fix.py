@@ -1229,7 +1229,7 @@ def _how(source: Source, cells: list[Cell], code: Callable[[str], str] = _plain)
         # Without a lock, uv resolves the block again whenever it changes: nothing to run besides the script itself.
         return [
             f"In {label}'s {code('# /// script')} block, change the requirements to {', '.join(map(code, pins))}; "
-            f"with no lock beside it, {code(f'uv run {label}')} resolves the block again when it changes."
+            f"with no lock beside it, {code(f'uv run {source.shown}')} resolves the block again when it changes."
         ]
     if kind is None:  # package names on the command line
         return [f"Use {', '.join(map(code, pins))} instead."]

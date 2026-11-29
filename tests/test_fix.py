@@ -1964,6 +1964,25 @@ def test_fix_upgrade_how_per_input(kind, label, expected):
     assert fix.how(cell.source, [cell])[0].startswith(expected)
 
 
+def test_fix_lockless_script_advice_gives_each_command_its_own_code_span(capsys, fake_pypi, gap_wheels, tmp_path):
+    # #862 review: the Markdown nested the file's code span in the command's (`uv run `tool.py``).
+    script = tmp_path / "tool.py"
+    script.write_text('# /// script\n# dependencies = ["fixme==1.0"]\n# ///\nprint()\n', encoding="utf-8")
+    args = [str(script), "-p", "3.14t", "-t", "win-arm64", "--fix"]
+    _, md, _ = run(capsys, *args, "--markdown")
+    assert (
+        "In `tool.py`'s `# /// script` block, change the requirements to `fixme==1.3`; with no lock beside it, "
+        "`uv run tool.py` resolves the block again when it changes."
+    ) in md
+    cell = gap_wheels_json(capsys, *args)[1]["packages"][0]["fix"]["win-arm64"]
+    assert [p["text"] for p in cell["how_parts"] if p["code"]] == [
+        "tool.py",
+        "# /// script",
+        "fixme==1.3",
+        "uv run tool.py",
+    ]
+
+
 def test_fix_uv_script_lock_upgrade_command():
     target = build_targets(["3.14t"], ["win-arm64"])[0]
     source = Source("example.py.lock", kind="uv", uv_script="tools/example.py")

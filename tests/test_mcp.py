@@ -2865,6 +2865,26 @@ def test_diff_lockfiles_matches_wheelgap_diff_json(fake_pypi, tmp_path, capsys):
         assert data[key] == expected[key]
 
 
+def test_diff_lockfiles_doesnt_count_gaps_behind_an_already_missing_package(fake_pypi, tmp_path, capsys):
+    # As `wheelgap diff` (#808): torch has no musl wheel or sdist before or after, so the renamed CUDA packages behind
+    # it are listed in not_counted, and ok stays true.
+    from test_diff import torch_lock, torch_pair
+
+    from wheelgap import diff
+
+    old, new = torch_pair(tmp_path, torch_lock(12), torch_lock(13))
+    assert diff.main([old, new, "-p", "3.13", "-t", "musl-x86_64", "--json"]) == 0
+    expected = json.loads(capsys.readouterr().out)
+    (_, reply) = run(init(), call("diff_lockfiles", old=old, new=new, python="3.13", targets=["musl-x86_64"]))
+    data = reply["result"]["structuredContent"]
+    assert data["ok"] is True and data["new"] == []
+    assert len(data["not_counted"]) == 16
+    for key in ("not_counted", "blocked_targets"):
+        assert data[key] == expected[key]
+    (tool,) = [t for t in mcp.TOOLS if t["name"] == "diff_lockfiles"]
+    assert "'not_counted' lists gaps that don't count" in tool["description"]
+
+
 def test_diff_lockfiles_leaves_out_a_python_the_locks_arent_made_for(fake_pypi, tmp_path, capsys):
     # As `wheelgap diff` (#807): the PyPI side is looked up again for 3.13 and the mirror side can't be, which would
     # look like a lost wheel; neither lock is made for 3.13, so that target isn't compared.

@@ -1325,3 +1325,531 @@ def test_diff_dropped_python_names_the_other_kind_of_lock_range(fake_pypi, fixtu
     assert main([pdm_new, str(tmp_path / "uv-new" / "uv.lock"), "-p", "3.13", "-t", "linux-x86_64", "--json"]) == 0
     (entry,) = json.loads(capsys.readouterr().out)["not_compared"]
     assert entry["reason"] == "the new lockfile no longer supports Python 3.13 (old: ==3.13.*, new: >=3.14)"
+
+
+# #808, shaped like p-e-w/heretic#411: torch 2.9.1 → 2.13.0 swaps the CUDA 12 packages for CUDA 13 ones. Neither torch
+# has a musl wheel or an sdist, so the lock couldn't be installed on musl-x86_64 before the bump either, and the 16
+# renamed packages behind it (none with a musl wheel) aren't the bump's regression there.
+LINUX_X86 = "platform_machine == 'x86_64' and sys_platform == 'linux'"
+CU12 = [
+    f"nvidia-{name}-cu12"
+    for name in (
+        "cublas cuda-cupti cuda-nvrtc cuda-runtime cudnn cufft cufile curand cusolver cusparse cusparselt nccl "
+        "nvjitlink nvshmem nvtx"
+    ).split()
+]
+# torch 2.13.0 needs some directly, and most through cuda-toolkit's extras (a pure wheel, so no gap of its own).
+CU13_DIRECT = [
+    "cuda-bindings",
+    "nvidia-cudnn-cu13",
+    "nvidia-cusparselt-cu13",
+    "nvidia-nccl-cu13",
+    "nvidia-nvshmem-cu13",
+]
+CU13_TOOLKIT = [
+    f"nvidia-{name}"
+    for name in "cublas cuda-cupti cuda-nvrtc cuda-runtime cufft cufile curand cusolver cusparse nvjitlink nvtx".split()
+]
+TORCH_WHEELS = ("cp313-cp313-manylinux_2_28_x86_64", "cp313-cp313-win_amd64")
+TORCH_MUSL_WHEELS = (*TORCH_WHEELS, "cp313-cp313-musllinux_1_2_x86_64")
+
+
+def uv_package(name, version, tags=("py3-none-any",), deps=(), sdist=False, extras=None):
+    """A registry package of a uv.lock, with a wheel per tag (and an sdist if asked)."""
+    text = f'[[package]]\nname = "{name}"\nversion = "{version}"\nsource = {{ registry = "https://pypi.org/simple" }}\n'
+    if deps:
+        text += "dependencies = [\n" + "".join(f"    {d},\n" for d in deps) + "]\n"
+    if sdist:
+        url = f"https://files.pythonhosted.org/packages/{name}-{version}.tar.gz"
+        text += f'sdist = {{ url = "{url}", hash = "sha256:00", size = 1 }}\n'
+    wheel = name.replace("-", "_")
+    text += "wheels = [\n"
+    text += "".join(
+        f'    {{ url = "https://files.pythonhosted.org/packages/{wheel}-{version}-{tag}.whl", hash = "sha256:00", '
+        "size = 1 },\n"
+        for tag in tags
+    )
+    text += "]\n"
+    if extras:
+        text += "\n[package.optional-dependencies]\n"
+        for extra, names in extras.items():
+            text += f"{extra} = [\n" + "".join(f'    {{ name = "{n}" }},\n' for n in names) + "]\n"
+    return text + "\n"
+
+
+def nvidia(name, version="1.0"):
+    return uv_package(name, version, ("py3-none-manylinux_2_27_x86_64",))
+
+
+def torch_lock(cuda, torch_tags=TORCH_WHEELS, direct=()):
+    """demo → torch → the CUDA packages (`cuda` 12 or 13); `direct` are also the project's own dependencies."""
+    if cuda == 12:
+        version, names = "2.9.1", CU12
+        deps = [f'{{ name = "{n}", marker = "{LINUX_X86}" }}' for n in CU12]
+        rest = "".join(nvidia(n) for n in CU12)
+    else:
+        version, names = "2.13.0", [*CU13_DIRECT, *CU13_TOOLKIT]
+        deps = [f'{{ name = "{n}", marker = "sys_platform == \'linux\'" }}' for n in CU13_DIRECT]
+        extras = ", ".join(f'"{n.removeprefix("nvidia-")}"' for n in CU13_TOOLKIT)
+        deps.append(f'{{ name = "cuda-toolkit", extra = [{extras}], marker = "sys_platform == \'linux\'" }}')
+        toolkit = {n.removeprefix("nvidia-"): [n] for n in CU13_TOOLKIT}
+        rest = uv_package("cuda-toolkit", "13.0.2", extras=toolkit) + "".join(nvidia(n, "13.0") for n in names)
+    deps.append('{ name = "purewheel" }')
+    torch = uv_package("torch", version, torch_tags, deps)
+    project = uv_lock(['{ name = "torch" }', *(f'{{ name = "{n}" }}' for n in direct)])
+    assert set(direct) <= set(names)
+    return project + torch + UV_PUREWHEEL + rest
+
+
+def torch_pair(tmp_path, old, new):
+    for side, text in (("old", old), ("new", new)):
+        (tmp_path / side).mkdir()
+        (tmp_path / side / "uv.lock").write_text(text, encoding="utf-8")
+    return str(tmp_path / "old"), str(tmp_path / "new")
+
+
+MUSL_AND_LINUX = ["-p", "3.13", "-t", "linux-x86_64", "-t", "musl-x86_64"]
+VERDICT = (
+    "Every install on musl-x86_64 that needs these packages already needed torch, which has no wheel or sdist there in "
+    "either lockfile, so it couldn't be installed there before this change either."
+)
+
+
+def test_diff_doesnt_count_renamed_packages_behind_an_already_missing_package(fake_pypi, tmp_path, capsys):
+    old, new = torch_pair(tmp_path, torch_lock(12), torch_lock(13))
+    assert main([old, new, *MUSL_AND_LINUX]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert fake_pypi == []  # every answer is the locks' own files
+    assert out[0] == "Not counted, behind a package that already had no wheel or sdist on the target:"
+    assert out[1:5] == [
+        "cuda-bindings (via torch) 13.0 (new)",
+        "  musl-x86_64: ✗ missing, behind torch, which already had no wheel or sdist on musl-x86_64",
+        "nvidia-cudnn-cu13 (via torch) 13.0 (new)",
+        "  musl-x86_64: ✗ missing, behind torch, which already had no wheel or sdist on musl-x86_64",
+    ]
+    assert len(out) == 1 + 2 * 16 + 2
+    assert out[-2:] == [
+        VERDICT,
+        "Nothing got worse.",
+    ]
+
+    assert main([old, new, *MUSL_AND_LINUX, "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["new"] == [] and report["worse"] == []
+    assert report["summary"] == {"worse": 0, "new": 0}
+    assert sorted(entry["name"] for entry in report["not_counted"]) == sorted([*CU13_DIRECT, *CU13_TOOLKIT])
+    assert report["not_counted"][0] == {
+        "name": "cuda-bindings",
+        "change": "new",
+        "versions": ["13.0"],
+        "targets": {"musl-x86_64": {"status": "missing", "behind": ["torch"]}},
+        "direct": {"musl-x86_64": ["torch"]},
+    }
+    assert report["blocked_targets"] == [
+        {
+            "target": "musl-x86_64",
+            "blockers": ["torch"],
+            "reason": VERDICT[0].lower() + VERDICT[1:-1],
+        }
+    ]
+
+
+def test_diff_counts_a_package_behind_a_missing_package_that_is_also_a_direct_dependency(fake_pypi, tmp_path, capsys):
+    # The project needs nvidia-nccl-cu13 itself too: that path avoids torch, so its gap is the bump's.
+    old, new = torch_pair(tmp_path, torch_lock(12), torch_lock(13, direct=["nvidia-nccl-cu13"]))
+    assert main([old, new, *MUSL_AND_LINUX, "--json"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert [(entry["name"], entry["targets"]) for entry in report["new"]] == [
+        ("nvidia-nccl-cu13", {"musl-x86_64": {"status": "missing"}})
+    ]
+    assert len(report["not_counted"]) == 15
+    assert "nvidia-nccl-cu13" not in {entry["name"] for entry in report["not_counted"]}
+    assert main([old, new, *MUSL_AND_LINUX]) == 1
+    out = capsys.readouterr().out.splitlines()
+    assert out[:2] == ["nvidia-nccl-cu13 13.0 (new)", "  musl-x86_64: ✗ missing"]
+    assert out[-1] == "1 new package has gaps."
+
+
+@pytest.mark.parametrize(
+    ("old_tags", "new_tags", "worse"),
+    [
+        (TORCH_WHEELS, TORCH_MUSL_WHEELS, []),  # the bump gives torch a musl wheel: what it now needs is the bump's
+        (TORCH_MUSL_WHEELS, TORCH_WHEELS, ["torch"]),  # torch loses it: it's worse, and isn't a blocker
+    ],
+)
+def test_diff_counts_packages_behind_a_package_missing_on_one_side_only(
+    fake_pypi, tmp_path, capsys, old_tags, new_tags, worse
+):
+    old, new = torch_pair(tmp_path, torch_lock(12, old_tags), torch_lock(13, new_tags))
+    assert main([old, new, *MUSL_AND_LINUX, "--json"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert [entry["name"] for entry in report["worse"]] == worse
+    assert sorted(entry["name"] for entry in report["new"]) == sorted([*CU13_DIRECT, *CU13_TOOLKIT])
+    assert report["not_counted"] == [] and report["blocked_targets"] == []
+
+
+def test_diff_behind_a_missing_package_excuses_only_a_gap_the_package_didnt_have(fake_pypi, tmp_path, capsys):
+    # Behind torch: nvtxlib loses its musl wheel (a new gap: not counted), while srclib goes from building from
+    # source to missing (it had a gap already, and now has a worse one: still counted).
+    def lock(nvtx_tags, src_sdist):
+        deps = [f'{{ name = "{n}", marker = "{LINUX_X86}" }}' for n in ("nvtxlib", "srclib")]
+        return (
+            uv_lock(['{ name = "torch" }'])
+            + uv_package("torch", "2.9.1", TORCH_WHEELS, deps)
+            + uv_package("nvtxlib", "1.0", nvtx_tags)
+            + uv_package("srclib", "1.0", ("py3-none-manylinux_2_27_x86_64",), sdist=src_sdist)
+        )
+
+    linux = ("py3-none-manylinux_2_27_x86_64",)
+    old, new = torch_pair(
+        tmp_path, lock((*linux, "py3-none-musllinux_1_2_x86_64"), src_sdist=True), lock(linux, src_sdist=False)
+    )
+    assert main([old, new, "-p", "3.13", "-t", "musl-x86_64", "--json"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert [(e["name"], e["targets"]) for e in report["worse"]] == [
+        ("srclib", {"musl-x86_64": {"old_status": "source", "new_status": "missing"}})
+    ]
+    assert report["not_counted"] == [
+        {
+            "name": "nvtxlib",
+            "change": "worse",
+            "old_versions": ["1.0"],
+            "new_versions": ["1.0"],
+            "targets": {"musl-x86_64": {"old_status": "wheel", "new_status": "missing", "behind": ["torch"]}},
+            "direct": {"musl-x86_64": ["torch"]},
+        }
+    ]
+    assert main([old, new, "-p", "3.13", "-t", "musl-x86_64"]) == 1
+    assert capsys.readouterr().out.splitlines() == [
+        "srclib (via torch) 1.0",
+        "  musl-x86_64: ● source → ✗ missing",
+        "Not counted, behind a package that already had no wheel or sdist on the target:",
+        "nvtxlib (via torch) 1.0",
+        "  musl-x86_64: ✓ → ✗ missing, behind torch, which already had no wheel or sdist on musl-x86_64",
+        VERDICT,
+        "1 package got worse.",
+    ]
+
+
+def test_diff_of_flat_requirements_counts_a_gap_next_to_a_missing_package(fake_pypi, tmp_path, capsys):
+    # No dependency graph: wheelgap can't tell what needs what, so a new gap counts as it always has, even though
+    # cp314only (no 3.13 wheel, no sdist) already made the file uninstallable on 3.13.
+    old, new = write_pair(tmp_path, "cp314only==1.0\n", "cp314only==1.0\nNoWheels==0.9\n")
+    assert main([old, new, *TARGET]) == 1
+    assert capsys.readouterr().out.splitlines() == [
+        "NoWheels 0.9 (new)",
+        "  linux-x86_64: ● source",
+        "1 new package has gaps.",
+    ]
+    assert main([old, new, *TARGET, "--json"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert [entry["name"] for entry in report["new"]] == ["NoWheels"]
+    assert report["not_counted"] == [] and report["blocked_targets"] == []
+
+
+def poetry1_lock(dep):
+    """A Poetry 1.x lock: torch (no musl wheel, no sdist) needs `dep` (no musl wheel either)."""
+
+    def package(name, files, deps=()):
+        text = f'[[package]]\nname = "{name}"\nversion = "1.0"\ndescription = ""\noptional = false\n'
+        text += 'python-versions = ">=3.9"\nfiles = [\n'
+        text += "".join(f'    {{file = "{f}", hash = "sha256:00"}},\n' for f in files) + "]\n\n"
+        if deps:
+            text += "[package.dependencies]\n" + "".join(f'{d} = "*"\n' for d in deps) + "\n"
+        return text
+
+    return (
+        package("torch", ["torch-1.0-cp313-cp313-manylinux_2_28_x86_64.whl"], [dep])
+        + package(dep, [f"{dep}-1.0-py3-none-manylinux_2_27_x86_64.whl"])
+        + '[metadata]\nlock-version = "1.1"\npython-versions = ">=3.9"\ncontent-hash = "00"\n'
+    )
+
+
+def test_diff_counts_a_renamed_package_behind_a_missing_package_in_a_poetry_1_lock(fake_pypi, tmp_path, capsys):
+    # The project's own dependencies come from the pyproject.toml beside a Poetry 1.x lock, which can leave some out,
+    # so its graph isn't trusted to show that only torch needs a package: the renamed one counts, as before.
+    for side, dep in (("old", "nvlib-cu12"), ("new", "nvlib-cu13")):
+        (tmp_path / side).mkdir()
+        (tmp_path / side / "poetry.lock").write_text(poetry1_lock(dep), encoding="utf-8")
+        (tmp_path / side / "pyproject.toml").write_text(
+            '[tool.poetry.dependencies]\npython = "^3.9"\ntorch = "*"\n', encoding="utf-8"
+        )
+    assert main([str(tmp_path / "old"), str(tmp_path / "new"), "-p", "3.13", "-t", "musl-x86_64", "--json"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert [entry["name"] for entry in report["new"]] == ["nvlib-cu13"]
+    assert report["not_counted"] == []
+
+
+# Small locks for the rule's edges: torch has no musl wheel or sdist on either side; ylib (new) has no musl wheel.
+TORCH = '{ name = "torch" }'
+YLIB = '{ name = "ylib" }'
+NO_MUSL_YLIB = ("py3-none-manylinux_2_27_x86_64",)
+
+
+def project(deps=(), extras=None, groups=None, manifest=""):
+    """A uv.lock's head and its project (demo), with optional-dependencies `extras` and dev-dependencies `groups`."""
+    text = UV_HEAD + manifest + '[[package]]\nname = "demo"\nversion = "0.1.0"\nsource = { editable = "." }\n'
+    text += "dependencies = [\n" + "".join(f"    {d},\n" for d in deps) + "]\n"
+    for table, entries in (("optional-dependencies", extras), ("dev-dependencies", groups)):
+        if entries:
+            text += f"\n[package.{table}]\n"
+            text += "".join(f"{k} = [\n" + "".join(f"    {d},\n" for d in v) + "]\n" for k, v in entries.items())
+    return text + "\n"
+
+
+def torch(version, deps=(), tags=TORCH_WHEELS):
+    return uv_package("torch", version, tags, deps)
+
+
+YLIB_PACKAGE = uv_package("ylib", "1.0", NO_MUSL_YLIB)
+MEMBERS = '[manifest]\nmembers = ["demo", "member-b"]\n\n'
+
+
+def member_b(deps):
+    return (
+        '[[package]]\nname = "member-b"\nversion = "0.1.0"\nsource = { editable = "libs/b" }\n'
+        "dependencies = [\n" + "".join(f"    {d},\n" for d in deps) + "]\n\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        # torch was only in an optional extra: `uv sync` worked on musl before, and the change makes torch required.
+        (
+            project(extras={"gpu": [TORCH]}) + torch("2.9.1"),
+            project([TORCH], extras={"gpu": [TORCH]}) + torch("2.13.0", [YLIB]) + YLIB_PACKAGE,
+        ),
+        # Only in a dependency group that isn't a default one.
+        (project(groups={"gpu": [TORCH]}) + torch("2.9.1"), project([TORCH]) + torch("2.13.0", [YLIB]) + YLIB_PACKAGE),
+        # Only in the default `dev` group: `uv sync --no-dev` worked, and now needs torch and ylib.
+        (project(groups={"dev": [TORCH]}) + torch("2.9.1"), project([TORCH]) + torch("2.13.0", [YLIB]) + YLIB_PACKAGE),
+        # Only in a workspace member other than the project.
+        (
+            project(manifest=MEMBERS) + member_b([TORCH]) + torch("2.9.1"),
+            project([TORCH], manifest=MEMBERS) + member_b([TORCH]) + torch("2.13.0", [YLIB]) + YLIB_PACKAGE,
+        ),
+        # A workspace member other than the project needs torch too: `uv sync --package member-b` isn't worked out.
+        (
+            project([TORCH], manifest=MEMBERS) + member_b([TORCH]) + torch("2.9.1"),
+            project([TORCH], manifest=MEMBERS) + member_b([TORCH]) + torch("2.13.0", [YLIB]) + YLIB_PACKAGE,
+        ),
+        # The project needs torch both times, but a group needs ylib on its own: `--only-group lint` worked before.
+        (
+            project([TORCH], groups={"lint": ['{ name = "purewheel" }']}) + torch("2.9.1") + UV_PUREWHEEL,
+            project([TORCH], groups={"lint": ['{ name = "purewheel" }', YLIB]})
+            + torch("2.13.0", [YLIB])
+            + UV_PUREWHEEL
+            + YLIB_PACKAGE,
+        ),
+        # A group that used to need nothing missing now needs torch, and so ylib.
+        (
+            project([TORCH], groups={"lint": ['{ name = "purewheel" }']}) + torch("2.9.1") + UV_PUREWHEEL,
+            project([TORCH], groups={"lint": ['{ name = "purewheel" }', TORCH]})
+            + torch("2.13.0", [YLIB])
+            + UV_PUREWHEEL
+            + YLIB_PACKAGE,
+        ),
+    ],
+    ids=["extra", "group", "dev-group", "member", "member-too", "group-path-around", "group-newly-needs-torch"],
+)
+def test_diff_counts_a_gap_behind_a_package_an_install_didnt_need_before(fake_pypi, tmp_path, capsys, old, new):
+    old, new = torch_pair(tmp_path, old, new)
+    assert main([old, new, "-p", "3.13", "-t", "musl-x86_64", "--json"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert [(entry["name"], entry["targets"]) for entry in report["new"]] == [
+        ("ylib", {"musl-x86_64": {"status": "missing"}})
+    ]
+    assert report["not_counted"] == [] and report["blocked_targets"] == []
+
+
+def excused(tmp_path, capsys, old, new, flags=("-p", "3.13", "-t", "musl-x86_64")):
+    """The report for two locks whose only change should be excused."""
+    old, new = torch_pair(tmp_path, old, new)
+    assert main([old, new, *flags, "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["new"] == [] and report["worse"] == []
+    return report
+
+
+def test_diff_excuses_a_gap_behind_a_missing_package_in_a_lock_without_a_project(fake_pypi, tmp_path, capsys):
+    # A uv.lock with no project, only the manifest's requirements (as for a script): they're where installs start.
+    def lock(deps, groups=""):
+        return UV_HEAD + f'[manifest]\nrequirements = [{{ name = "torch" }}]\n{groups}\n' + torch("2.9.1", deps)
+
+    report = excused(tmp_path, capsys, lock([]), lock([YLIB]) + YLIB_PACKAGE)
+    assert [(e["name"], e["targets"]) for e in report["not_counted"]] == [
+        ("ylib", {"musl-x86_64": {"status": "missing", "behind": ["torch"]}})
+    ]
+    # A manifest group that needs ylib itself is a path around torch.
+    group = '\n[manifest.dependency-groups]\nlint = [{ name = "ylib" }]\n'
+    (tmp_path / "with-group").mkdir()
+    old, new = torch_pair(tmp_path / "with-group", lock([]), lock([YLIB], group) + YLIB_PACKAGE)
+    assert main([old, new, "-p", "3.13", "-t", "musl-x86_64", "--json"]) == 1
+    assert [e["name"] for e in json.loads(capsys.readouterr().out)["new"]] == ["ylib"]
+
+
+def test_diff_excuses_a_gap_behind_an_extra_that_needed_the_missing_package_before(fake_pypi, tmp_path, capsys):
+    # torch only in the gpu extra, on both sides: `uv sync --extra gpu` already failed on musl, plain `uv sync` works.
+    old = project(extras={"gpu": [TORCH]}) + torch("2.9.1")
+    new = project(extras={"gpu": [TORCH]}) + torch("2.13.0", [YLIB]) + YLIB_PACKAGE
+    report = excused(tmp_path, capsys, old, new)
+    assert [e["name"] for e in report["not_counted"]] == ["ylib"]
+
+
+@pytest.mark.parametrize("through_mid", [False, True])
+def test_diff_ignores_an_edge_to_a_package_the_target_doesnt_install(fake_pypi, tmp_path, capsys, through_mid):
+    # winhelper (Windows only) also needs ylib, but isn't installed on musl: torch is still the only way to ylib there,
+    # whether the project needs winhelper itself or through mid.
+    winhelper = '{ name = "winhelper", marker = "sys_platform == \'win32\'" }'
+    if through_mid:
+        deps, extra = [TORCH, '{ name = "mid" }'], uv_package("mid", "1.0", deps=[winhelper])
+    else:
+        deps, extra = [TORCH, winhelper], ""
+    old = project(deps) + torch("2.9.1") + uv_package("winhelper", "1.0") + extra
+    new = project(deps) + torch("2.13.0", [YLIB]) + uv_package("winhelper", "1.0", deps=[YLIB]) + extra
+    report = excused(tmp_path, capsys, old, new + YLIB_PACKAGE)
+    assert [e["name"] for e in report["not_counted"]] == ["ylib"]
+
+
+def test_diff_names_the_nearest_missing_package_in_front_of_a_gap(fake_pypi, tmp_path, capsys):
+    # bitsandbytes needs torch, and neither has a musl wheel: ylib is behind torch, not also bitsandbytes.
+    bnb = '{ name = "bitsandbytes" }'
+    old = project([TORCH, bnb]) + torch("2.9.1") + uv_package("bitsandbytes", "0.49", TORCH_WHEELS, [TORCH])
+    new = project([TORCH, bnb]) + torch("2.13.0", [YLIB]) + uv_package("bitsandbytes", "0.49", TORCH_WHEELS, [TORCH])
+    report = excused(tmp_path, capsys, old, new + YLIB_PACKAGE)
+    assert report["not_counted"][0]["targets"]["musl-x86_64"]["behind"] == ["torch"]
+    assert report["blocked_targets"][0]["blockers"] == ["torch"]
+
+
+def test_diff_counts_a_gap_on_one_target_and_excuses_it_on_another(fake_pypi, tmp_path, capsys):
+    # ylib has a Windows wheel only. On linux-x86_64 torch has a wheel, so ylib's gap there counts; on musl it doesn't.
+    win_ylib = uv_package("ylib", "1.0", ("py3-none-win_amd64",))
+    old, new = torch_pair(
+        tmp_path, project([TORCH]) + torch("2.9.1"), project([TORCH]) + torch("2.13.0", [YLIB]) + win_ylib
+    )
+    assert main([old, new, *MUSL_AND_LINUX, "--json"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert [(e["name"], e["targets"]) for e in report["new"]] == [("ylib", {"linux-x86_64": {"status": "missing"}})]
+    assert [(e["name"], e["targets"]) for e in report["not_counted"]] == [
+        ("ylib", {"musl-x86_64": {"status": "missing", "behind": ["torch"]}})
+    ]
+    assert main([old, new, *MUSL_AND_LINUX]) == 1
+    assert capsys.readouterr().out.splitlines() == [
+        "ylib (via torch) 1.0 (new)",
+        "  linux-x86_64: ✗ missing",
+        "Not counted, behind a package that already had no wheel or sdist on the target:",
+        "ylib (via torch) 1.0 (new)",
+        "  musl-x86_64: ✗ missing, behind torch, which already had no wheel or sdist on musl-x86_64",
+        VERDICT,
+        "1 new package has gaps.",
+    ]
+
+
+def test_diff_counts_a_gap_behind_a_missing_package_with_a_skipped_twin(fake_pypi, tmp_path, capsys):
+    # torch is two entries on musl: one with no musl wheel, always needed, and one built from git, on a marker
+    # wheelgap can't decide there. The git one may well install, so torch isn't a blocker, and ylib's gap counts.
+    git = '{ git = "https://github.com/e/torch?rev=abc#abc" }'
+    forks = [
+        """{ name = "torch", version = "2.9.1", source = { registry = "https://pypi.org/simple" } }""",
+        f"""{{ name = "torch", version = "2.9.0", source = {git}, marker = "platform_release < '5'" }}""",
+    ]
+    git_torch = f'[[package]]\nname = "torch"\nversion = "2.9.0"\nsource = {git}\n\n'
+    old = project(forks) + torch("2.9.1") + git_torch
+    new = project(forks) + torch("2.9.1", [YLIB]) + git_torch + YLIB_PACKAGE
+    old, new = torch_pair(tmp_path, old, new)
+    assert main([old, new, "-p", "3.13", "-t", "musl-x86_64", "--json"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert [e["name"] for e in report["new"]] == ["ylib"]
+    assert report["not_counted"] == []
+
+
+def test_behind_missing_counts_a_package_the_graph_doesnt_explain(fake_pypi, tmp_path):
+    # Defensive: if the check installs torch and ylib on musl but no path from the project reaches them, nothing says
+    # which installs need ylib, so it isn't excused.
+    from wheelgap.check import reachable
+    from wheelgap.diff import add_skipped, behind_missing
+    from wheelgap.sources import parse_uv_lock
+
+    old, new = torch_pair(tmp_path, project() + torch("2.9.1"), project() + torch("2.13.0", [YLIB]) + YLIB_PACKAGE)
+    targets = make_targets(["3.13"], ["musl-x86_64"])
+    (t,) = targets
+    sides = []
+    for path in (old, new):
+        source = parse_uv_lock(tmp_path / path / "uv.lock")
+        results = [
+            Result(p.name, p.version, {t: Status.MISSING}) for p in source.packages if p.name in ("torch", "ylib")
+        ]
+        packages = merge(results, targets)
+        add_skipped(packages, source, targets)
+        sides.append((packages, source))
+    (before, old_source), (after, new_source) = sides
+    everything = {i: None for i in range(len(new_source.packages))} | reachable(new_source, t)
+    assert behind_missing(before, after, old_source, new_source, targets, {t: everything}) == {}
+
+
+def test_behind_missing_does_no_walk_without_a_new_gap(fake_pypi, tmp_path, capsys, monkeypatch):
+    # Nothing new to excuse: no reachability is worked out beyond the check's own, and add_skipped's is reused.
+    from wheelgap import diff
+
+    calls = []
+    real = diff.reachable
+    monkeypatch.setattr(
+        diff, "reachable", lambda source, t, **kw: calls.append(source.uv_selection) or real(source, t, **kw)
+    )
+    old, new = torch_pair(tmp_path, torch_lock(12), torch_lock(12))
+    assert main([old, new, *MUSL_AND_LINUX]) == 0
+    capsys.readouterr()
+    assert len(calls) == 4  # add_skipped: 2 sides × 2 targets
+    calls.clear()
+    (tmp_path / "renamed").mkdir()
+    old, new = torch_pair(tmp_path / "renamed", torch_lock(12), torch_lock(13))
+    assert main([old, new, *MUSL_AND_LINUX]) == 0
+    # Only add_skipped's 4: the installs behind_missing checks are its own walk of the lock.
+    assert calls == [None] * 4
+
+
+def test_diff_counts_a_gap_behind_a_package_one_of_whose_entries_installs(fake_pypi, tmp_path, capsys):
+    # The new lock needs torch 2.13.0 (no musl wheel), and 2.12.0 (with one) on a marker wheelgap can't decide on
+    # musl. torch isn't missing everywhere it's installed there, so it's no blocker and ylib's gap counts.
+    forks = [
+        '{ name = "torch", version = "2.13.0", source = { registry = "https://pypi.org/simple" } }',
+        """{ name = "torch", version = "2.12.0", source = { registry = "https://pypi.org/simple" }, """
+        """marker = "platform_release < '5'" }""",
+    ]
+    old = project([TORCH]) + torch("2.9.1")
+    new = project(forks) + torch("2.13.0", [YLIB]) + torch("2.12.0", [YLIB], TORCH_MUSL_WHEELS) + YLIB_PACKAGE
+    old, new = torch_pair(tmp_path, old, new)
+    assert main([old, new, "-p", "3.13", "-t", "musl-x86_64", "--json"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert [e["name"] for e in report["new"]] == ["ylib"] and report["not_counted"] == []
+
+
+def test_diff_counts_a_gap_behind_a_missing_package_in_a_lock_with_conflicts(fake_pypi, tmp_path, capsys):
+    # With `conflicts`, uv's markers can turn an edge off when an extra is on, so a bigger install isn't sure to need
+    # what a smaller one does: which installs already failed isn't worked out, and the gap counts.
+    conflicts = 'conflicts = [[{ package = "demo", extra = "cpu" }, { package = "demo", extra = "gpu" }]]\n\n'
+    extras = {"cpu": ['{ name = "purewheel" }'], "gpu": ['{ name = "purewheel" }']}
+    before = project([TORCH], extras=extras, manifest=conflicts) + torch("2.9.1") + UV_PUREWHEEL
+    after = project([TORCH], extras=extras, manifest=conflicts) + torch("2.13.0", [YLIB]) + UV_PUREWHEEL + YLIB_PACKAGE
+    old, new = torch_pair(tmp_path, before, after)
+    assert main([old, new, "-p", "3.13", "-t", "musl-x86_64", "--json"]) == 1
+    assert [e["name"] for e in json.loads(capsys.readouterr().out)["new"]] == ["ylib"]
+    # The same locks without the conflicts: excused.
+    (tmp_path / "plain").mkdir()
+    report = excused(tmp_path / "plain", capsys, before.replace(conflicts, ""), after.replace(conflicts, ""))
+    assert [e["name"] for e in report["not_counted"]] == ["ylib"]
+
+
+def test_diff_counts_a_gap_behind_a_package_installed_before_only_on_a_marker_it_cant_decide(
+    fake_pypi, tmp_path, capsys
+):
+    # The old project needed torch only where platform_release >= '5', which musl-x86_64 doesn't fix: it may never
+    # have installed torch there, so `uv sync` may have worked, and ylib, now behind an unconditional torch, counts.
+    undecided = '{ name = "torch", marker = "platform_release >= \'5\'" }'
+    old, new = torch_pair(
+        tmp_path, project([undecided]) + torch("2.9.1"), project([TORCH]) + torch("2.13.0", [YLIB]) + YLIB_PACKAGE
+    )
+    assert main([old, new, "-p", "3.13", "-t", "musl-x86_64", "--json"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert [e["name"] for e in report["new"]] == ["ylib"] and report["not_counted"] == []
