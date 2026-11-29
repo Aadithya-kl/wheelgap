@@ -1,10 +1,12 @@
-"""The GitHub Action's compare-to step (#201), run as GitHub runs it: the `run:` block from action.yml under
-`bash -e`, in a git checkout of the fixture lockfiles, with stub `pipx`, `python3` and `gh` on PATH.
+"""The GitHub Action's compare-to step (#201), run as GitHub runs it: the script the step runs
+(scripts/action_compare_step.sh) under `bash -e`, in a git checkout of the fixture lockfiles, with stub `pipx`,
+`python3` and `gh` on PATH.
 
 The `pipx` stub runs this wheelgap with the network patched out; `gh` only logs its calls and answers from
 environment variables. Both, and `python3`, record it if the token ever reaches them through the environment.
 """
 
+import base64
 import html
 import json
 import os
@@ -26,17 +28,26 @@ TOKEN = "s3cr3t-token-value"
 ARGS = "uv.lock -p 3.13 -t linux-x86_64,musl-aarch64"
 
 
-def step_script() -> str:
-    """The compare step's `run: |` block from action.yml, dedented."""
+def step_run(marker: str) -> str:
+    """The `run:` line of the action.yml step whose lines include `marker`."""
     lines = (ROOT / "action.yml").read_text(encoding="utf-8").splitlines()
-    start = lines.index("      id: compare")
-    run = next(i for i in range(start, len(lines)) if lines[i] == "      run: |")
-    body = []
-    for line in lines[run + 1 :]:
-        if line and not line.startswith("        "):
-            break
-        body.append(line[8:])
-    return "\n".join(body) + "\n"
+    start = lines.index(marker)
+    return next(lines[i] for i in range(start, len(lines)) if lines[i].startswith("      run: "))
+
+
+def step_script() -> str:
+    """The compare step's script, which action.yml runs from a file so the log doesn't show it."""
+    return (ROOT / "scripts" / "action_compare_step.sh").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("marker", "script"),
+    [("    - name: Run wheelgap", "action_check_step.sh"), ("      id: compare", "action_compare_step.sh")],
+)
+def test_each_step_runs_its_script_as_github_runs_a_run_block(marker, script):
+    # GitHub runs `shell: bash` as `bash --noprofile --norc -eo pipefail {0}`; a bash running a file reads no profile
+    # or rc file anyway. The step's log then shows this one line, not the script (and its env).
+    assert step_run(marker) == f'      run: bash -eo pipefail "$GITHUB_ACTION_PATH/scripts/{script}"'
 
 
 STUBS = {
@@ -280,6 +291,88 @@ def test_the_shallow_checkout_fetches_the_base(run, origin):
     git(r["work"], "cat-file", "-e", f"{origin['base']}^{{commit}}")
 
 
+GIT_STUB = r"""#!/bin/bash
+# Logs each fetch, and the header config it gets from the environment; "origin" fails when ORIGIN_FETCH_FAILS is set
+# (no credentials), and a fetch by https URL is answered from the local origin, but only with the token's header.
+if [ "$1" = fetch ]; then
+  { printf 'argv %s\n' "$*"; printf 'config %s=%s\n' "${GIT_CONFIG_KEY_0:-}" "${GIT_CONFIG_VALUE_0:-}"
+    printf 'prompt %s\n' "${GIT_TERMINAL_PROMPT:-}"; } >> "$GIT_LOG"
+  case "$*" in
+    *" origin "*) [ -n "${ORIGIN_FETCH_FAILS:-}" ] && exit 128 ;;
+    *" https://"*)
+      [ "${GIT_CONFIG_VALUE_0:-}" = "AUTHORIZATION: basic $EXPECT_BASIC" ] || exit 128
+      exec "$GIT_REAL" fetch --quiet --no-tags --depth=1 "$ORIGIN_URL" "${@: -1}" ;;
+  esac
+fi
+exec "$GIT_REAL" "$@"
+"""
+
+
+@pytest.fixture
+def no_credentials(run, origin, tmp_path):
+    """The step with a git whose `origin` fetch fails, as in a private repository checked out with
+    persist-credentials: false."""
+    stub = tmp_path / "stubs" / "git"
+    stub.write_text(GIT_STUB, encoding="utf-8")
+    stub.chmod(0o755)
+
+    def go(**overrides):
+        env = {
+            "GIT_REAL": shutil.which("git"),
+            "GIT_LOG": str(tmp_path / "git.log"),
+            "ORIGIN_URL": f"file://{origin['repo']}",
+            "ORIGIN_FETCH_FAILS": "1",
+            # As actions/checkout sends it; the token itself must never be in the environment of pipx or python.
+            "EXPECT_BASIC": base64.b64encode(f"x-access-token:{TOKEN}".encode()).decode(),
+            "WHEELGAP_FETCH_TOKEN": TOKEN,
+        }
+        r = run(**(env | overrides))
+        log = tmp_path / "git.log"
+        r["git"] = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+        log.unlink(missing_ok=True)
+        return r
+
+    return go
+
+
+@pytest.mark.parametrize("server", ["https://github.com", "https://ghe.example.com:8443/"])
+def test_without_the_checkouts_credentials_the_base_is_fetched_with_the_token(no_credentials, origin, server):
+    r = no_credentials(GITHUB_SERVER_URL=server)
+    assert r["code"] == 1, r["log"]
+    git(r["work"], "cat-file", "-e", f"{origin['base']}^{{commit}}")
+    host = server.removeprefix("https://").rstrip("/")
+    assert r["git"][0] == f"argv fetch --quiet --no-tags --depth=1 origin {origin['base']}"
+    assert r["git"][1:3] == ["config =", "prompt 0"]  # the checkout's own way first, with no token
+    assert r["git"][3] == f"argv fetch --quiet --no-tags --depth=1 https://{host}/o/r {origin['base']}"
+    assert r["git"][4].startswith(f"config http.https://{host}/.extraheader=AUTHORIZATION: basic ")
+    assert r["git"][5] == "prompt 0"
+    assert TOKEN not in "\n".join(r["git"]) and TOKEN not in r["log"]
+
+
+def test_the_checkouts_credentials_come_first(no_credentials):
+    r = no_credentials(ORIGIN_FETCH_FAILS="")
+    assert r["code"] == 1, r["log"]
+    assert len(r["git"]) == 3 and r["git"][1] == "config ="
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"WHEELGAP_FETCH_TOKEN": ""},  # compare-to isn't base, or no github-token
+        {"GITHUB_SERVER_URL": "http://ghe.example.com"},
+        {"GITHUB_REPOSITORY": "o/r extra"},
+        {"EXPECT_BASIC": "another"},  # the server refuses the token
+    ],
+)
+def test_a_base_that_cant_be_fetched_is_refused(no_credentials, overrides):
+    r = no_credentials(**overrides)
+    assert r["code"] == 2
+    assert "::error::wheelgap: couldn't fetch the base commit; check out with fetch-depth: 0" in r["log"]
+    assert "couldn&#39;t fetch the base commit" in r["summary"]
+    if "EXPECT_BASIC" not in overrides:
+        assert len(r["git"]) == 3  # only the checkout's own fetch
+
+
 def test_only_the_tokens_own_comment_is_edited(run):
     listing = [
         {"id": 1, "user": {"login": "mallory", "type": "User"}, "body": MARK + "\nplanted"},
@@ -339,7 +432,12 @@ def test_wheelgaps_messages_are_defused_in_the_log(run):
     assert r["code"] == 1
     assert ":\\:error::pwned" in r["log"] and "note #\\#[warning]x" in r["log"] and ":\\:add-mask::y" in r["log"]
     lines = r["log"].replace("\r", "\n").splitlines()
-    assert not [line for line in lines if line.lstrip().startswith("::") or "##[" in line]
+    # Only the helper's own annotations, one per package that got worse or is new with gaps.
+    commands = [line for line in lines if line.lstrip().startswith("::") or "##[" in line]
+    assert [line.split("::")[1] for line in commands] == [
+        "error file=uv.lock,line=18,title=armlib 1.4.0 -> 1.5.0%3A builds from source",
+        "error file=uv.lock,line=29,title=nativeext 0.3%3A builds from source",
+    ]
 
 
 def test_a_failed_listing_warns_and_posts_nothing(run):
@@ -483,16 +581,8 @@ def test_summary_false_skips_the_summary_but_not_the_output(run):
 
 
 def run_step_script() -> str:
-    """The first step's `run: |` block — the lockfile or --dist check — dedented."""
-    lines = (ROOT / "action.yml").read_text(encoding="utf-8").splitlines()
-    start = lines.index("    - name: Run wheelgap")
-    run = next(i for i in range(start, len(lines)) if lines[i] == "      run: |")
-    body = []
-    for line in lines[run + 1 :]:
-        if line and not line.startswith("        "):
-            break
-        body.append(line[8:])
-    return "\n".join(body) + "\n"
+    """The first step's script: the lockfile or --dist check."""
+    return (ROOT / "scripts" / "action_check_step.sh").read_text(encoding="utf-8")
 
 
 @pytest.fixture
