@@ -1173,7 +1173,7 @@ def report_json(
     if blocking is not None:
         report["blocking_newer_python"] = blocking.names
     if gap_wheels is not None:  # --fix: one entry per gap cell a wheel on the gap wheel index fills
-        report["gap_wheels"] = gapwheels.to_json(gap_wheels, multi_py)
+        report["gap_wheels"] = gapwheels.to_json(gap_wheels, multi_py, fix.alternatives(fix_cells or []))
     if fix_cells is not None:  # --fix: how many gap cells an upgrade, a gap wheel or nothing fixes
         report["fix_summary"] = fix.counts(fix_cells)
     if dockerfile_inputs is not None:

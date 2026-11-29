@@ -1474,6 +1474,8 @@ def test_check_lockfile_fix_returns_the_gap_wheels(fake_pypi, gap_wheels, tmp_pa
             "wheel": FT_WHEEL,
             "url": f"{gapwheels.DOWNLOAD}/{FT_WHEEL}",
             "sha256": "ab" * 32,
+            "unofficial": True,
+            "fallback": False,
         }
     ]
     assert fixed["gap_wheel_index"] == "https://wheelgap.github.io/wheels/simple/"
@@ -1500,6 +1502,19 @@ def test_check_lockfile_fix_returns_the_gap_wheels(fake_pypi, gap_wheels, tmp_pa
     }
     # It never changes the answer: the gap is still PyPI's.
     assert fixed["gaps"] == data["gaps"] and fixed["ok"] is False and fixed["passes"] is False
+
+
+def test_check_lockfile_fix_labels_a_no_fix_cells_drops_like_results(fake_pypi, gap_wheels, tmp_path):
+    # #827: wheellost 1.1 has the Windows wheel 1.0 lacks but drops 1.0's Linux one. The CLI leaves the Python out of
+    # a one-Python run's labels; the tool gives it, in drops' targets as in the keys.
+    (tmp_path / "requirements.txt").write_text("wheellost==1.0\n", encoding="utf-8")
+    path = str(tmp_path / "requirements.txt")
+    (_, reply) = run(
+        init(), call("check_lockfile", path=path, fix=True, python="3.13", targets=["linux-x86_64", "win-amd64"])
+    )
+    fix = reply["result"]["structuredContent"]["gaps"][0]["fix"]
+    assert fix["3.13 win-amd64"]["reason"] == "loses_wheel"
+    assert fix["3.13 win-amd64"]["drops"] == {"version": "1.1", "targets": ["3.13 linux-x86_64"]}
 
 
 def test_check_lockfile_fix_with_offline_is_a_tool_error_with_no_lookups(fake_pypi, gap_wheels, tmp_path):
