@@ -46,7 +46,7 @@ body:
     attributes:
       label: wheelgap version
       description: Output of `wheelgap --version`.
-      placeholder: "wheelgap 0.14.0 (packaging 26.3, CPython 3.13.1)"
+      placeholder: "wheelgap 0.15.0 (packaging 26.3, CPython 3.13.1)"
     validations:
       required: true
   - type: input

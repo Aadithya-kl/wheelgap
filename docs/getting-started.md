@@ -25,7 +25,7 @@ several to choose from it lists them as commands instead of picking one. You can
 a directory, or package names. [Inputs](inputs.md#which-file-is-read) has the details.
 
 `@latest` makes uv fetch the newest release: plain `uvx wheelgap` can reuse an older copy that uv installed or
-cached. Pin one (`uvx wheelgap@0.14.0`) when the result must not change between runs.
+cached. Pin one (`uvx wheelgap@0.15.0`) when the result must not change between runs.
 
 ## Pick your Python and platforms
 

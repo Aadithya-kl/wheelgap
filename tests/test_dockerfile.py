@@ -4139,7 +4139,9 @@ def test_uv_flag_docs_match_the_table():
         texts[level] = [line.split("|")[1] for line in section.splitlines() if line.startswith("| `")]
     # The prose before the uv sync table, and the refusals table's row for `uv sync` in another form.
     texts["sync prose"] = [sections["sync"].split("| Flag |")[0]]
-    texts["sync refusal row"] = [docs.split("`uv sync` in another form than")[1].split("**after 0.14.0**)")[0]]
+    texts["sync refusal row"] = [
+        docs.split("`uv sync` in another form than")[1].split(") and every other `uv` command")[0]
+    ]
     for what, cells in texts.items():
         level = what.split()[0]
         documented = {

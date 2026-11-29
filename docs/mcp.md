@@ -22,9 +22,9 @@ too.
 
 All eight are read-only. Package checks look packages up on PyPI, or on a mirror of PyPI's JSON API set with
 `WHEELGAP_INDEX_URL` in the server's environment (not a `/simple` URL).
-After 0.14.0, any tool that looks up packages rejects a `/simple` `WHEELGAP_INDEX_URL`
-before making a lookup; `check_package`, `explain_install_failure` and `diff_lockfiles` used to
-return `unknown` instead.
+Any tool that looks up packages rejects a `/simple` `WHEELGAP_INDEX_URL`
+before making a lookup; before 0.15.0, `check_package`, `explain_install_failure` and `diff_lockfiles`
+returned `unknown` instead.
 The tools that check a project's files also
 read `index-url` in `[tool.wheelgap]`, a simple index whose URL has no credentials (see
 [private indexes](how-it-works.md#private-indexes)); an index that needs credentials is for `wheelgap --index-url` on
@@ -92,7 +92,7 @@ the command line. `list_targets` and `suggest_targets` contact nothing. Like whe
   uv's ``Failed to build `NAME==VERSION` ``, Poetry's build-backend note (normal
   or `-v` output) and `pdm install -v` output. PDM's normal output is refused,
   since it doesn't say which index a package came from; colour codes and GitHub
-  Actions timestamps are fine. **After 0.14.0:** Docker BuildKit output (`#12 28.56 `
+  Actions timestamps are fine. Docker BuildKit output (`#12 28.56 `
   and `28.56 ` prefixes) is fine too; pip's `Getting requirements to build wheel`,
   `Preparing metadata` and `pip subprocess to install build dependencies` (since pip 25.3, `installing build dependencies for NAME`) failures count, for the sdist collected last; a version
   pip's lines don't name comes from an exact pin on a `pip install` line in the

@@ -49,7 +49,7 @@ it couldn't read is `unknown`, as in a lockfile.
 | `--android-api N` | minimum Android API level for `android-*` targets (default: 24) |
 | `--json` | print one JSON object instead of the text report |
 | `--deps` | `OLD` and `NEW` are pinned releases: resolve and compare their whole trees ([above](#comparing-two-package-versions)) |
-| `--fix` | **after 0.14.0**: also say how to fix each listed gap, as the main command's [`--fix`](cli.md#fix) does ([below](#fix)); not with `--deps` |
+| `--fix` | also say how to fix each listed gap, as the main command's [`--fix`](cli.md#fix) does ([below](#fix)); not with `--deps` |
 
 The same `-p` and `-t` apply to both lockfiles. `wheelgap diff` reads `[tool.wheelgap]` (`python`, `targets`, `glibc`,
 `musl`, `distro`, `macos`, `ios`, `android-api`), `[tool.uv] required-environments` and `.python-version` from the
@@ -72,7 +72,7 @@ Both lockfiles are checked and packages are matched by name. Per target:
   index) is "skipped" on that target and treated like `unknown`. Skipped on both sides is unchanged. A new skipped
   package counts as a new gap, except a uv `virtual` project, which installs nothing.
 - A package listed more than once (a `uv.lock` fork) takes its worst status on each target.
-- **After 0.14.0**, a target whose Python either lockfile's `requires-python` leaves out (`-p 3.13` for a lock
+- A target whose Python either lockfile's `requires-python` leaves out (`-p 3.13` for a lock
   made for `>=3.14`) isn't compared, and a note on stderr says so. A lock isn't made for a Python outside its range:
   uv keeps only the wheels that range can use, and the main command
   [looks its PyPI packages up again](how-it-works.md#index-lookups) for that Python but can't do that for packages
@@ -99,7 +99,7 @@ as a new package rather than as the one it replaced.
 
 ### Behind a package that was already missing {#behind-missing}
 
-**After 0.14.0**, on a `uv.lock`, a gap doesn't count when every install that needs it already failed on that target
+On a `uv.lock`, a gap doesn't count when every install that needs it already failed on that target
 before the change. A package is a *blocker* on a target when it's `missing` there (no wheel and no sdist, so nothing
 installs it) in both lockfiles, wherever it's installed. A new package with a gap, or a package that newly has a gap,
 doesn't count on that target when both hold:
@@ -146,7 +146,7 @@ lock has on a target, check it with `wheelgap uv.lock`.
 
 ## Fixes {#fix}
 
-**After 0.14.0**, `--fix` adds each listed gap's way out: what [`wheelgap NEW --fix`](cli.md#fix) says for that
+`--fix` adds each listed gap's way out: what [`wheelgap NEW --fix`](cli.md#fix) says for that
 package and target, an upgrade to the nearest newer official release with the wheel first, else an unofficial gap
 wheel, else none and why. Only the packages the report lists are looked up, on PyPI, so an unchanged gap costs
 nothing, and names are judged as `wheelgap NEW --fix` judges them, by the NEW input
@@ -183,24 +183,24 @@ it at that ref, if any), so its format is detected and read as usual. `PATH` is 
   where its gap counts and in `not_counted` for the others, and only in `not_counted` when it counts on none;
 - `direct` (on `worse` and `new` entries, only when known): per target label, the direct dependencies that bring the
   package in; absent for a direct dependency or an input without a dependency graph;
-- `file` and `line` (on `worse` and `new` entries, **after 0.14.0**): where the package is written in NEW, as
+- `file` and `line` (on `worse` and `new` entries): where the package is written in NEW, as
   [`--github-annotations`](cli.md#github-annotations) finds it, when every entry of the name is on that one line:
   `file` relative to NEW's folder with forward slashes (NEW's own name, or a requirements file it includes with
   `-r`), and the 1-based `line` in it. Both are absent otherwise, and when NEW is git's `REF:PATH`. The Action's
   `compare-to` puts its annotation there;
 - `unchecked`: the names of packages that were `unknown` on both sides of a target at the same version, so neither
   side could be checked there;
-- `not_compared` (**after 0.14.0**): the targets left out because either lockfile's `requires-python` (or a
+- `not_compared`: the targets left out because either lockfile's `requires-python` (or a
   `pdm.lock`'s targets) leaves out their Python ([above](#what-counts-as-worse)), each with its `target` label, its `python`, the `sides` that leave
   it out (`old`, `new` or both; `["new"]` alone means the change dropped that Python) and a `reason`;
-- `not_counted` (**after 0.14.0**): the gaps that don't count because every install that needs them already needed a
+- `not_counted`: the gaps that don't count because every install that needs them already needed a
   package that was missing on that target ([above](#behind-missing)). Each entry is shaped like one in `new` or
   `worse`, with `change` saying which (`"new"` or `"worse"`), and a `behind` list on each target naming the nearest
   blockers on the way to it;
-- `blocked_targets` (**after 0.14.0**): each target with something in `not_counted`, with its `target` label, its
+- `blocked_targets`: each target with something in `not_counted`, with its `target` label, its
   `blockers` and a `reason`;
 - `summary`: the `worse` and `new` counts, the entries of those two lists; `not_counted` isn't in them;
-- `fix` (on each target of `worse` and `new`, with `--fix`, **after 0.14.0**): that gap's way out, as `fix` in the
+- `fix` (on each target of `worse` and `new`, with `--fix`): that gap's way out, as `fix` in the
   main command's [`--json`](output.md#json) has it (`kind` `upgrade`, `gap_wheel` or `none`); absent for an `unknown`
   or skipped cell, which `--fix` has no answer for;
 - `fix_summary` (with `--fix`): the counts of the listed gaps, as the main command's.

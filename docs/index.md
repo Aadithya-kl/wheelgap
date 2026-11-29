@@ -18,7 +18,7 @@ uvx wheelgap@latest uv.lock -p 3.13 -t linux-aarch64,musl-aarch64
 
 <!-- sample: uvproj -p 3.13 -t linux-aarch64,musl-aarch64 -->
 ```text
-wheelgap 0.14.0 · uv.lock · 5 packages · Python 3.13
+wheelgap 0.15.0 · uv.lock · 5 packages · Python 3.13
 
 package                  version  linux-aarch64  musl-aarch64
 fastlib                  2.0.0    ● source       ● source
@@ -54,7 +54,7 @@ Run with --fix for a way out: an upgrade where a newer release has the wheel, el
 
 ## Versions
 
-These pages describe wheelgap on the `main` branch. Anything marked **after 0.14.0** isn't in a release on PyPI yet;
+These pages describe wheelgap on the `main` branch. Anything marked **after 0.15.0** isn't in a release on PyPI yet;
 the [changelog](https://github.com/wheelgap/wheelgap/blob/main/CHANGELOG.md) lists it under "Unreleased". Check
 `uvx wheelgap@latest --help` for the flags the released version has.
 

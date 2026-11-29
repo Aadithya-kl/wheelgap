@@ -25,7 +25,7 @@ Add `set -o pipefail` when you pipe the output, so input errors still fail.
 
 <!-- sample: uvproj -p 3.13 -t linux-aarch64,musl-aarch64 -->
 ```text
-wheelgap 0.14.0 · uv.lock · 5 packages · Python 3.13
+wheelgap 0.15.0 · uv.lock · 5 packages · Python 3.13
 
 package                  version  linux-aarch64  musl-aarch64
 fastlib                  2.0.0    ● source       ● source
@@ -529,7 +529,7 @@ values have `kind` and that kind's keys:
   `null`, or `wheel`, `url`, `sha256` and `unofficial: true`);
 - `"gap_wheel"`: `wheel`, `url`, `sha256` and `unofficial: true`;
 - `"none"`: `reason` (`no_newer_release`, `loses_wheel`, `uv_may_fork`, `not_looked_up`, `no_binary` or, with
-  `--deps`, `held_back`: another package in the resolved tree requires a range that rules out the newer release
+  `--deps` or for a `uv.lock`, `held_back`: another package in the resolved tree or the lock requires a range that rules out the newer release
   with the wheel), `abi3_only` and `build_packages` (`null`, or with [`--build-info`](#build-info) the distro
   packages to build it from source: `distro`, `command`, `packages`, `needs` and `distro_python`). With
   `loses_wheel` or `uv_may_fork`, also what the text's line says: `drops` (`null`, or the nearest newer release with
@@ -579,7 +579,7 @@ check, each with its `file` and `why` (`[]` in the usual case), and `other_requi
 `compiled`, whether it looks like `pip-compile`, `uv pip compile` or `uv export` output that pins everything (a hint
 for which to check next, never used to choose; those come first), and `[]` otherwise. The key is absent when no input was a directory. See
 [Which file is read](inputs.md#which-file-is-read).
-`from_log_notes` (**after 0.14.0**; with [`--from-log`](cli.md#from-log) only, `[]` in the usual case) lists each
+`from_log_notes` (with [`--from-log`](cli.md#from-log) only, `[]` in the usual case) lists each
 failed package checked at its latest release because the log doesn't name its version, one object each: `name`,
 `version` (the release checked), `kind` (`latest`) and the `message` the note on stderr has. `--markdown` adds the same
 message as a `> **Note:**` line.
@@ -591,7 +591,7 @@ The kinds: `image-not-read` (`-p` and `-t` stood in for an [image wheelgap can't
 because it installs no Python packages with pip or uv (`system-packages`, `shell`, `programs`, `venv`,
 `cache-mounts`, `copy-from`, `installer-tools`), with `line` `null` and the line numbers in `lines`; `arg-unset` (an
 `ARG PIP_...` with no default, read as unset); `system-python-packages` (system package commands on `lines`
-install Python packages, which pip may keep instead of fetching a requirement); and, after 0.14.0, `kept-version`
+install Python packages, which pip may keep instead of fetching a requirement); and `kept-version`
 (an unpinned requirement of the install on `line` that an earlier install line already put in the image, which pip
 keeps if it satisfies the requirement). The key is absent when there is
 nothing to say.
@@ -672,7 +672,7 @@ wheels go in a collapsed section.
 ```markdown
 ### wheelgap: 3 of 5 packages have gaps
 
-wheelgap 0.14.0 · `uv.lock` · 5 packages · Python 3.13
+wheelgap 0.15.0 · `uv.lock` · 5 packages · Python 3.13
 
 | package | version | linux-aarch64 | musl-aarch64 |
 | --- | --- | --- | --- |

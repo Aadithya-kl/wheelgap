@@ -101,7 +101,7 @@ release on PyPI, and fails if a target you had a wheel for got none this
 time, or if any target has no wheel at all (as a lockfile gap would). In GitHub Actions the same check is the `dist` input:
 
 ```yaml
-- uses: wheelgap/wheelgap@v0.14.0
+- uses: wheelgap/wheelgap@v0.15.0
   with:
     dist: dist
     args: -p 3.11 -p 3.12 -p 3.13 -p 3.14 -p 3.15 -p 3.14t -p 3.15t -t linux-x86_64,linux-aarch64,musl-x86_64,musl-aarch64,macos-x86_64,macos-arm64,win-amd64,win-arm64

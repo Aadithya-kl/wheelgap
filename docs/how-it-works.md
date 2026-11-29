@@ -77,7 +77,7 @@ still checked, so a possible gap is reported rather than hidden. See
   `-p 3.14t`) may be missing wheels for it, because uv only keeps the wheels that can serve `requires-python`. Without
   `--online`, wheelgap then also looks up its PyPI packages on the index, keeps the lock's own files if a lookup fails,
   and prints a note (with `-q`, only when some packages couldn't be re-checked). `wheelgap diff` doesn't compare such
-  a target at all (**after 0.14.0**; see [what counts as worse](diff.md#what-counts-as-worse)).
+  a target at all (see [what counts as worse](diff.md#what-counts-as-worse)).
 - `--offline` never contacts an index, for CI and coding agents without network. Inputs that need a lookup make it
   exit 2 with an error naming the packages. The `requires-python` re-check above is skipped, with a note that those
   Pythons may show false gaps. `offline = true` in `[tool.wheelgap]` makes it the project default.
@@ -185,7 +185,7 @@ Each flag then adds its own limits:
   releases weren't looked up, and why. The settings it can't read matter more here: pip treats every
   index alike, so with a private index in `pip.conf` a private package with the same name and version as one on the
   gap wheel index could install the gap wheel. Don't follow its pip advice in that setup.
-  **After 0.14.0**, `wheelgap diff --fix` (and so the Action's `compare-to`) judges names as `wheelgap NEW --fix` does,
+  `wheelgap diff --fix` (and so the Action's `compare-to`) judges names as `wheelgap NEW --fix` does,
   by the NEW input alone: the OLD input is an earlier copy of the same file, not another input of the run. A NEW
   given as git's `REF:PATH` can place a name on PyPI only by a recorded index (a `uv.lock` registry, say), so a
   requirements file read that way sends none.
