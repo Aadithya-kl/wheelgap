@@ -3763,7 +3763,7 @@ def test_dockerfile_requirements_refuses_pip_only_flags_on_a_uv_line(tmp_path, f
     path = _context(tmp_path, _UV_RUN.format("requirements.txt", f"{flags} -r requirements.txt"))
     message = (
         f":4: uv pip install {re.escape(flags.split()[0])}: --dockerfile-inputs only reads --system, -r FILE, "
-        r"-c FILE, --no-cache, --no-cache-dir, --upgrade \(-U\), --quiet \(-q\), "
+        r"-c FILE, --no-cache \(-n\), --no-cache-dir, --upgrade \(-U\), --quiet \(-q\), "
         r"--verbose \(-v\), --compile-bytecode \(--compile\), --no-progress, --reinstall, --refresh, "
         r"--no-editable, --no-editable-package NAME, --refresh-package NAME, --reinstall-package NAME, --link-mode, "
         r"--output-format, --color, "
@@ -4023,21 +4023,130 @@ def test_dockerfile_inputs_reads_uv_flags_repeated_where_uv_takes_them(tmp_path,
     assert (4, tmp_path / "requirements.txt") in found
 
 
+_BREAK = "--break-system-packages"
+_NO_BREAK = "--no-break-system-packages"
+
+
+@pytest.mark.parametrize(
+    ("setting", "flags", "where"),
+    [
+        # uv reads UV_BREAK_SYSTEM_PACKAGES as --break-system-packages, whatever its value, and exits 2 ("cannot be
+        # used with '--break-system-packages'") when --no-break-system-packages is the last of the two on the line.
+        ("ENV UV_BREAK_SYSTEM_PACKAGES=1", _NO_BREAK, "by the ENV on line 3"),
+        ("ENV UV_BREAK_SYSTEM_PACKAGES=0", _NO_BREAK, "by the ENV on line 3"),
+        ("ENV UV_BREAK_SYSTEM_PACKAGES=false", _NO_BREAK, "by the ENV on line 3"),
+        ("ARG UV_BREAK_SYSTEM_PACKAGES=1", _NO_BREAK, "by the ARG on line 3"),
+        ("ENV UV_BREAK_SYSTEM_PACKAGES=1", f"{_BREAK} {_NO_BREAK}", "by the ENV on line 3"),
+        ("ENV UV_BREAK_SYSTEM_PACKAGES=1", f"{_NO_BREAK} {_BREAK} {_NO_BREAK}", "by the ENV on line 3"),
+        ("ENV OTHER=1", f"UV_BREAK_SYSTEM_PACKAGES=1 uv pip install --system {_NO_BREAK}", "on this RUN"),
+        ("ENV OTHER=1", f"UV_BREAK_SYSTEM_PACKAGES=0 uv pip install --system {_NO_BREAK}", "on this RUN"),
+        ("ENV OTHER=1", f"export UV_BREAK_SYSTEM_PACKAGES=1 && uv pip install --system {_NO_BREAK}", "on this RUN"),
+        ("ENV OTHER=1", f"env UV_BREAK_SYSTEM_PACKAGES=1 uv pip install --system {_NO_BREAK}", "on this RUN"),
+    ],
+)
+def test_dockerfile_inputs_refuses_uv_setting_with_its_opposite_flag(tmp_path, setting, flags, where):
+    run = flags if " uv pip install " in f" {flags} " else f"uv pip install --system {flags}"
+    dockerfile = f"FROM python:3.13\nWORKDIR /app\n{setting}\nCOPY . .\nRUN {run} -r requirements.txt\n"
+    path = _context(tmp_path, dockerfile)
+    message = rf":5: UV_BREAK_SYSTEM_PACKAGES is set {where}, and uv exits when {_NO_BREAK} then comes after any"
+    with pytest.raises(DockerfileError, match=message):
+        dockerfile_requirements(path, uv_installs=set())
+
+
+@pytest.mark.parametrize(
+    ("setting", "flags"),
+    [
+        # The setting with --break-system-packages last, or alone: uv runs.
+        ("ENV UV_BREAK_SYSTEM_PACKAGES=1", ""),
+        ("ENV UV_BREAK_SYSTEM_PACKAGES=1", _BREAK),
+        ("ENV UV_BREAK_SYSTEM_PACKAGES=0", f"{_NO_BREAK} {_BREAK}"),
+        ("ENV UV_BREAK_SYSTEM_PACKAGES=1", f"{_BREAK} {_NO_BREAK} {_BREAK}"),
+        # An ARG with no default and no --build-arg isn't in the environment.
+        ("ARG UV_BREAK_SYSTEM_PACKAGES", _NO_BREAK),
+        # Other UV_ settings don't conflict with any flag that is read (scripts/check_uv_flags.py checks each).
+        ("ENV UV_NO_CACHE=1 UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy", f"{_NO_BREAK} --no-cache --compile-bytecode"),
+        ("ENV UV_SYSTEM_PYTHON=1 UV_NO_PROGRESS=1 UV_SYSTEM_CERTS=1", f"{_NO_BREAK} --no-progress --system-certs"),
+        # The opposite resets the count: whichever comes last counts.
+        ("ENV OTHER=1", f"{_BREAK} {_NO_BREAK} {_BREAK}"),
+        ("ENV OTHER=1", f"{_NO_BREAK} {_BREAK} {_NO_BREAK}"),
+        # -n is uv's short --no-cache.
+        ("ENV OTHER=1", "-n"),
+    ],
+)
+def test_dockerfile_inputs_reads_uv_settings_and_opposites_uv_takes(tmp_path, setting, flags):
+    dockerfile = f"FROM python:3.13\nWORKDIR /app\n{setting}\nCOPY . .\nRUN uv pip install --system {flags} -r r.txt\n"
+    path = _context(tmp_path, dockerfile, files=("r.txt",))
+    assert dockerfile_requirements(path, uv_installs=set()) == [(5, tmp_path / "r.txt")]
+
+
+def test_dockerfile_inputs_uv_break_setting_doesnt_reach_uv_sync(tmp_path):
+    # uv sync has no --break-system-packages: the setting is a `uv pip` one.
+    dockerfile = "FROM python:3.13\nWORKDIR /app\nENV UV_BREAK_SYSTEM_PACKAGES=1\nCOPY uv.lock pyproject.toml ./\n"
+    found, _ = _sync_inputs(tmp_path, dockerfile + "RUN uv sync --locked\n")
+    assert found == [(5, tmp_path / "uv.lock")]
+
+
+@pytest.mark.parametrize(
+    ("run", "message"),
+    [
+        # A repeat before the opposite resets nothing: uv has already exited.
+        (f"uv pip install --system {_BREAK} {_BREAK} {_NO_BREAK} -r r.txt", f"uv exits when {_BREAK} is repeated"),
+        (f"uv pip install --system {_NO_BREAK} {_NO_BREAK} {_BREAK} -r r.txt", f"uv exits when {_NO_BREAK} is"),
+        ("uv pip install --system -n --no-cache -r r.txt", r"--no-cache is repeated \(here as -n and --no-cache\)"),
+        ("uv pip -n -n install --system -r r.txt", r"--no-cache is repeated \(here as -n and -n\)"),
+    ],
+)
+def test_dockerfile_inputs_refuses_uv_repeats_opposites_dont_reset(tmp_path, run, message):
+    path = _context(tmp_path, f"FROM python:3.13\nWORKDIR /app\nCOPY . .\nRUN {run}\n", files=("r.txt",))
+    with pytest.raises(DockerfileError, match=f":4: .*{message}"):
+        dockerfile_requirements(path, uv_installs=set())
+
+
+@pytest.mark.parametrize(
+    ("run", "what"),
+    [
+        ("uv sync --locked --all-extras", "--all-extras isn't read here"),
+        ("uv sync --locked --extra=cli", "--extra isn't read here"),
+        ("uv sync --locked --link-mode bogus", r"--link-mode without a value uv takes \(clone, copy, hardlink or "),
+        ("uv sync --locked --color=AUTO", r"--color without a value uv takes \(auto, always or never\)"),
+        ("uv sync --locked --refresh-package bad!", r"--refresh-package without a value uv takes \(a package name\)"),
+        ("uv sync --locked https://user:secret@example.com/x", "a word that isn't a flag isn't read here"),
+    ],
+)
+def test_dockerfile_inputs_uv_sync_refusal_names_the_word(tmp_path, run, what):
+    with pytest.raises(DockerfileError) as info:
+        _sync_inputs(tmp_path, _UV_SYNC.format(run))
+    assert re.search(f":4: `[^`]*`: {what}", str(info.value))
+    assert "secret" not in str(info.value).split("`: ", 1)[1]
+    # Which flags the value rule is for.
+    assert (
+        "(--no-editable-package, --refresh-package, --reinstall-package, --link-mode, --output-format, --color and "
+        "--keyring-provider with a value uv takes)" in str(info.value)
+    )
+
+
 def test_uv_flag_docs_match_the_table():
-    # docs/cli.md's two uv flag tables name exactly the flags _UV_FLAGS reads at that level, aliases included.
+    # docs/cli.md's two uv flag tables, the prose before the uv sync one and the refusals table's `uv sync` row name
+    # exactly the flags _UV_FLAGS reads at that level, aliases included.
     docs = (Path(__file__).parent.parent / "docs" / "cli.md").read_text(encoding="utf-8")
     sections = {
         "install": docs.split("**`uv pip install` flags.**")[1].split("**`uv sync` flags**")[0],
         "sync": docs.split("**`uv sync` flags**")[1].split("The line is the selection")[0],
     }
+    texts = {}
     for level, section in sections.items():
-        cells = [line.split("|")[1] for line in section.splitlines() if line.startswith("| `")]
+        texts[level] = [line.split("|")[1] for line in section.splitlines() if line.startswith("| `")]
+    # The prose before the uv sync table, and the refusals table's row for `uv sync` in another form.
+    texts["sync prose"] = [sections["sync"].split("| Flag |")[0]]
+    texts["sync refusal row"] = [docs.split("`uv sync` in another form than")[1].split("**after 0.14.0**)")[0]]
+    for what, cells in texts.items():
+        level = what.split()[0]
         documented = {
             re.sub(r"^-([qv])\1+$", r"-\1", name)
             for cell in cells
-            for name in re.findall(r"(?<![\w-])--?[A-Za-z][\w-]*", cell)
+            for name in re.findall(r"(?<![\w*-])--?[A-Za-z][\w-]*", cell)
         }
-        assert documented == {name for flag in _UV_FLAGS if level in flag.where for name in flag.names}, level
+        assert documented == {name for flag in _UV_FLAGS if level in flag.where for name in flag.names}, what
 
 
 def test_dockerfile_requirements_no_deps_read_without_deps_refused_with_deps(tmp_path):

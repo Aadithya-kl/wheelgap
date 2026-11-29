@@ -59,6 +59,9 @@ jobs:
       - run: uv run --group dev ruff check --output-format=github .
       - run: uv run --group dev ruff format --check --diff .
       - run: uv run --group dev mypy
+      # --dockerfile-inputs' table of uv flags (_UV_FLAGS) against the uv setup-uv installs: offline, about 30 s.
+      - name: uv flag table
+        run: uv run python scripts/check_uv_flags.py
 
   dogfood:
     name: wheelgap checks its own uv.lock (via the action)
