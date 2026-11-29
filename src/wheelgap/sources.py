@@ -30,7 +30,7 @@ from packaging.version import InvalidVersion, Version
 
 from . import cutoff as cutoffs
 from .cutoff import describe, is_duration, parse_cutoff
-from .logsafe import redact
+from .logsafe import looks_like_token, redact, redact_url
 from .targets import PLATFORMS
 
 if TYPE_CHECKING:
@@ -150,6 +150,14 @@ class Package:
     # The empty set marks the package for targets where a line's marker can't be decided (or a set no package has).
     marker_group: MarkerGroup | None = None
     marker_sets: frozenset[frozenset[int]] = frozenset()
+
+    def __post_init__(self) -> None:
+        # A name that is a credential (a pasted ghp_..., pypi-... token) would reach every output: never read as one.
+        if looks_like_token(self.name):
+            raise SourceError(
+                f"{self.origin or 'an input'}: {redact(self.name, quoted=False)} looks like a credential, not a "
+                "package name; remove it from the input"
+            )
 
     @property
     def key(self) -> str:
@@ -2497,6 +2505,9 @@ def requirement_to_package(text: str, origin: str, hashes: frozenset[str] = froz
         req = Requirement(text)
     except InvalidRequirement as e:
         raise SourceError(f"{origin}: can't parse requirement {text!r}: {e}") from None
+    if empty := next((clause for clause in req.specifier if clause.version == ""), None):
+        # `name ===` with nothing after it: packaging takes it, but it pins no version anyone publishes.
+        raise SourceError(f"{origin}: can't read requirement {text!r}: {empty.operator} names no version")
     markers = [str(req.marker)] if req.marker else None
     if req.url:
         return Package(req.name, None, skip="url", origin=origin, markers=markers, hashes=hashes)
@@ -3790,7 +3801,8 @@ def _read_requirements(
                 # A bare URL (git+ssh://git@github.com/org/repo.git#egg=foo): never from the index.
                 # "name @ url" lines are left to Requirement, which knows the name and markers.
                 egg = _EGG_RE.search(line)
-                name = egg.group(1) if egg else line.split(";", 1)[0].strip()
+                # Named by its URL, without the userinfo or query values a URL may carry credentials in.
+                name = egg.group(1) if egg else redact_url(line.split(";", 1)[0].strip())
                 append(Package(name, None, skip="url", origin=_shown(path, stack), hashes=req_hashes))
                 continue
             pkg = requirement_to_package(line, _shown(path, stack), hashes=req_hashes)

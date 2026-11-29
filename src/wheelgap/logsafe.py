@@ -56,9 +56,20 @@ _SEPARATOR = re.compile(r"(\s+|['\"`<>(),;|])")  # what ends a word in a message
 _LONGEST = 400  # a longer word is never useful in a message, and may be anything: it is left out whole
 _SCHEME = re.compile(r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*+://")
 _SECRET = re.compile(r"(?i)pass|token|secret|key|jwt|auth|cred|bearer")
+# Tokens that announce themselves, each at least as long as the real ones are, so a package name that starts the
+# same way (pypi-attestations, sk-video) isn't taken for one.
 _TOKEN = re.compile(
-    r"(ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|glpat-|xox[abposr]-|pypi-|npm_|sk-|AKIA|ASIA)[A-Za-z0-9_-]{8,}+"
+    r"(?<![A-Za-z0-9])(?:"
+    r"(gh[pousr]_)[A-Za-z0-9]{30,}+|(github_pat_)[A-Za-z0-9_]{40,}+|(glpat-)[A-Za-z0-9_-]{20,}+"
+    r"|(xox[abposr]-)[A-Za-z0-9-]{10,}+|(pypi-)[A-Za-z0-9_-]{50,}+|(npm_)[A-Za-z0-9]{30,}+"
+    r"|(sk-)[A-Za-z0-9_-]{20,}+|(hf_)[A-Za-z0-9]{30,}+|(AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9]))"
 )
+# user:password@host with no scheme (not git@github.com:org/repo, which has no colon before the @).
+_BARE_USERINFO = re.compile(r"((?:[A-Za-z0-9_.-]*=)?+)[^\s@/:=]++:[^\s@/]++@(?=[A-Za-z0-9.-])")
+# A quoted value after a secret-like NAME=: TOKEN='x y', PASSWORD="…" (the quotes split words, so it goes first).
+_QUOTED_SECRET = re.compile(r"(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]++)=(['\"])([^'\"\n]*+)\2")
+# A header or YAML-style `name: value` with a secret-like name: X-Api-Key:abc, --header=X-Auth-Token:abc, token: x.
+_COLON_SECRET = re.compile(r"^((?:--?[A-Za-z0-9-]*=)?+[A-Za-z0-9_.-]++:)(?!//)(.++)$")
 _QUERY = re.compile(r"([?&][A-Za-z0-9_.-]++=)[^&#]++")
 _PLACEHOLDERS = ("VAL", "VALUE", "***")
 _MASKED = "***"
@@ -74,6 +85,36 @@ def _value_flag(word: str) -> bool:
     return word in ("-p", "--config-setting", "--config-settings") or (
         word.startswith("--") and "=" not in word and _secret_name(word)
     )
+
+
+def looks_like_token(text: str) -> bool:
+    """Whether `text` holds a credential that announces itself (ghp_..., pypi-..., hf_..., AKIA...)."""
+    return _TOKEN.search(text) is not None
+
+
+def redact_url(url: str) -> str:
+    """A URL for structured output (a skipped requirement's name in --json): its path kept, which says what it is,
+    but not its userinfo, and each query value as ***. Messages use the shorter `https://host/…` (redact)."""
+    scheme, sep, rest = url.partition("://")
+    if not sep:
+        return url
+    end = next((i for i, c in enumerate(rest) if c in "/?#"), len(rest))
+    host, tail = rest[:end].rpartition("@")[2], rest[end:]
+    path, query_sep, query = tail.partition("?")
+    if query_sep:
+        query, fragment_sep, fragment = query.partition("#")
+        query = re.sub(r"=[^&]*+", "=" + _MASKED, query)
+        path = f"{path}?{query}{fragment_sep}{fragment}"
+    return f"{scheme}://{host}{path}"
+
+
+def _token(match: re.Match[str]) -> str:
+    return next(group for group in match.groups() if group) + _MASKED
+
+
+def _quoted_secret(match: re.Match[str]) -> str:
+    name, quote = match[1], match[2]
+    return f"{name}={quote}{_MASKED}{quote}" if _secret_name(name) and match[3] not in _PLACEHOLDERS else match[0]
 
 
 def _redact_url(word: str) -> str:
@@ -111,10 +152,32 @@ def _redact_word(word: str, before: str, before2: str) -> str:
             return _MASKED
     if before2.upper() in ("ENV", "ARG") and _secret_name(before) and "=" not in before:
         return _MASKED  # the legacy `ENV PGPASSWORD value`
+    if before.lower() in ("basic", "bearer") and len(word) >= 8:
+        return _MASKED  # `Bearer <token>`, `Basic <base64>`
+    if before in ("-u", "--user") and ":" in word:
+        return _MASKED  # curl -u user:password
+    if (
+        before.endswith((":", "="))
+        and not before.endswith(("==", ">=", "<=", "!=", "~="))
+        and _secret_name(before)
+        and "://" not in before
+        and word not in (*_PLACEHOLDERS, "basic", "Basic", "bearer", "Bearer", "token", "Token")
+    ):
+        return _MASKED  # `token: x`, `X-Api-Key: x`
     if "://" in word:
         word = _redact_url(word)
-    word = _TOKEN.sub(r"\1***", word)
+    elif "@" in word and (match := _BARE_USERINFO.match(word)):
+        word = match[1] + _MASKED + "@" + word[match.end() :]  # user:password@host, with no scheme
+    word = _TOKEN.sub(_token, word)
     word = _QUERY.sub(r"\1***", word)
+    if (
+        (match := _COLON_SECRET.match(word))
+        and _secret_name(match[1].rpartition("=")[2])
+        and match[2] not in _PLACEHOLDERS
+    ):
+        return match[1] + _MASKED  # X-Api-Key:abc, --header=X-Auth-Token:abc
+    if word.startswith("-u") and len(word) > 2 and ":" in word and not word.startswith("--"):
+        return "-u" + _MASKED  # curl -uuser:password
     if word.startswith("-"):
         name, equals, value = word.partition("=")
         if equals and value != _MASKED and (name in ("--config-setting", "--config-settings") or _secret_name(name)):
@@ -125,7 +188,7 @@ def _redact_word(word: str, before: str, before2: str) -> str:
     name, equals, value = word.partition("=")
     # NAME=VALUE: an assignment, not a requirement (`google_auth==2.0`, `pkg>=1`, `pkg~=1`, `pkg!=1`).
     specifier = name.endswith(("<", ">", "!", "~", "=")) or value.startswith("=")
-    if equals and not specifier and value not in _PLACEHOLDERS and _secret_name(name):
+    if equals and value and not specifier and value not in _PLACEHOLDERS and _secret_name(name):
         return f"{name}={_MASKED}"
     return word
 
@@ -140,6 +203,7 @@ def redact(text: str, quoted: bool = True) -> str:
     part of a secret is left. DockerfileError and SourceError pass their whole message through it with `quoted`
     false, as a net: each word on its own, since their own words name flags (`-p 3.12`, `--config-settings, ...`)
     that aren't followed by a value."""
+    text = _QUOTED_SECRET.sub(_quoted_secret, text)
     parts = _SEPARATOR.split(text)
     before = before2 = ""
     for index, part in enumerate(parts):

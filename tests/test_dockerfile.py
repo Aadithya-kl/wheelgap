@@ -6987,6 +6987,45 @@ def test_dockerfile_requirements_reads_export_options_and_quoted_names(tmp_path,
             _inputs(tmp_path, f"RUN {run}\n")
 
 
+@pytest.mark.parametrize(
+    ("lines", "error"),
+    [
+        # Whichever comes first, the setting or the file: Python runs site/sitecustomize.py before pip either way.
+        ("COPY site/ /s/\nENV PYTHONPATH=/s\n", ":4: this COPY puts files in /s, which PYTHONPATH"),
+        ("COPY site/ /s/\nARG PP=/s\nENV PYTHONPATH=$PP\n", ":4: this COPY puts files in /s, which PYTHONPATH"),
+        ("COPY site/ /s/\nRUN PYTHONPATH=/s pip install -r requirements.txt\n", r"PYTHONPATH \(set on this RUN\)"),
+        ("COPY site/ /s/\nRUN export PYTHONPATH=/s && pip install -r requirements.txt\n", "set on this RUN"),
+        ("COPY ub/ /ub/\nENV PYTHONUSERBASE=/ub\n", ":4: this COPY puts files in /ub, which PYTHONUSERBASE"),
+        ("COPY site/ /opt/py/lib/\nENV PYTHONHOME=/opt/py\n", ":4: this COPY puts files in /opt/py, which PYTHONHOME"),
+        ("RUN cp -r /tmp/hooks/. /s/\nENV PYTHONPATH=/s\n", ":4: this line may write files into /s, which PYTHONPATH"),
+        (
+            "ARG PP\nENV PYTHONPATH=$PP\n",
+            "PYTHONPATH is set by the ENV or ARG on line 5 to a value wheelgap can't read",
+        ),
+    ],
+)
+def test_dockerfile_requirements_refuses_startup_code_whatever_the_order(tmp_path, lines, error):
+    files = ("requirements.txt", "site/sitecustomize.py", "ub/lib/python3.13/site-packages/usercustomize.py")
+    install = "" if "pip install" in lines else _INSTALL
+    with pytest.raises(DockerfileError, match=error):
+        _inputs(tmp_path, lines + install, files=files)
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        # Code in a folder on PYTHONPATH that isn't start-up code, in either order; a PYTHONPATH that adds to itself.
+        "COPY app/ /app/\nENV PYTHONPATH=/app\n",
+        "ENV PYTHONPATH=/app\nCOPY app/ /app/\n",
+        "ENV PYTHONPATH=$PYTHONPATH:/app\nCOPY app/ /app/\n",
+        "COPY site/ /s/\nENV PYTHONPATH=/elsewhere\n",
+    ],
+)
+def test_dockerfile_requirements_reads_other_code_on_pythonpath(tmp_path, lines):
+    files = ("requirements.txt", "app/main.py", "site/sitecustomize.py")
+    assert _inputs(tmp_path, lines + _INSTALL, files=files)[0] == [4 + lines.count("\n")]
+
+
 def test_requirements_file_messages_never_echo_a_credential(tmp_path):
     path = tmp_path / "requirements.txt"
     path.write_text("pkg @ https://u:s3cret-pw@files.example/pkg.tar.gz ; bad marker ===\n", encoding="utf-8")

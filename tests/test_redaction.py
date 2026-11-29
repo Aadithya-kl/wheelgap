@@ -9,7 +9,7 @@ import pytest
 from wheelgap import mcp
 from wheelgap.cli import main
 from wheelgap.dockerfile import _shown
-from wheelgap.logsafe import redact
+from wheelgap.logsafe import redact, redact_url
 
 SECRET = "S3CRETzq"  # planted in each input below; no output may hold any part of it that long
 _HEAD = "FROM python:3.13\nWORKDIR /app\nCOPY requirements.txt .\n"
@@ -17,7 +17,7 @@ _HEAD = "FROM python:3.13\nWORKDIR /app\nCOPY requirements.txt .\n"
 # The reviews' repros: each line quotes a secret somewhere a message might echo it.
 _DOCKERFILES = [
     # Cut before redaction: the userinfo straddles where an instruction is cut short in the heredoc message.
-    "# syntax=docker/dockerfile:1.4\n"
+    "# syntax=docker/dockerfile:1.3\n"
     + _HEAD
     + f"RUN echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa https://user:{SECRET}@h.example/x << EOF\nhi\nEOF\n",
     # Userinfo up to the last @ before the host: u:p@ss@h.
@@ -40,6 +40,11 @@ _DOCKERFILES = [
     _HEAD + f"ARG N=PIP_INDEX_URL\nENV $N=https://u:{SECRET}@h.example/simple\nRUN pip install -r requirements.txt\n",
 ]
 _REQUIREMENTS = [
+    # A credential pasted as a requirement: refused, never read as a package name.
+    f"ghp_{SECRET}abcdefghijklmnopqrstuvwxyz0123 ===\npurewheel==3.1\n",
+    f"ghp_{SECRET}abcdefghijklmnopqrstuvwxyz0123\npurewheel==3.1\n",
+    # A URL requirement: --json's skipped entry keeps the path, not the userinfo or the query values.
+    f"https://u:{SECRET}@files.example/pkg-1.0.tar.gz?token={SECRET}\npurewheel==3.1\n",
     f"-c https://u:{SECRET}@h.example/constraints.txt\npurewheel==3.1\n",
     f"-c https://h.example/{SECRET}/constraints.txt\npurewheel==3.1\n",
     f"pkg @ https://u:{SECRET}@files.example/pkg.tar.gz ; bad marker ===\n",
@@ -117,6 +122,10 @@ def test_quoted_text_is_redacted_before_it_is_cut():
         "a.a " * 250_000,
         "https://" + "u@" * 500_000,
         "--token " * 125_000,
+        'b="' * 333_333,
+        "TOKEN='" + "a " * 500_000,
+        "a:" * 500_000 + "@h",
+        "x-api-key:" * 100_000,
     ],
 )
 def test_redact_takes_linear_time_on_a_long_adversarial_input(text):
@@ -142,3 +151,42 @@ def test_redact_takes_linear_time_on_a_long_adversarial_input(text):
 )
 def test_redact_keeps_package_pins(text):
     assert redact(text) == text
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (f"TOKEN='{SECRET}'", "TOKEN='***'"),
+        (f'PASSWORD="{SECRET} two"', 'PASSWORD="***"'),
+        (f"hf_{SECRET}abcdefghijklmnopqrstuvwxyz12", "hf_***"),
+        (f"Authorization: Basic {SECRET}QUJD", "Authorization: Basic ***"),
+        (f'curl -H "Bearer {SECRET}abc"', 'curl -H "Bearer ***"'),
+        (f"curl -u user:{SECRET} https://h.example/x", "curl -u *** https://h.example/…"),
+        (f"curl -uuser:{SECRET}", "curl -u***"),
+        (f"curl --header=X-Api-Key:{SECRET}", "curl --header=X-Api-Key:***"),
+        (f'curl -H "X-Auth-Token: {SECRET}"', 'curl -H "X-Auth-Token: ***"'),
+        (f"token: {SECRET}", "token: ***"),
+        (f"u:{SECRET}@h.example", "***@h.example"),
+        (f"pip install --proxy u:{SECRET}@proxy.example:8080", "pip install --proxy ***@proxy.example:8080"),
+        # Not credentials: left as written.
+        ("sudo -u app cmd", "sudo -u app cmd"),
+        ("git@github.com:o/r.git user@example.com", "git@github.com:o/r.git user@example.com"),
+        ("KEY: VAL", "KEY: VAL"),
+        ("pypi-attestations==0.0.1 sk-video", "pypi-attestations==0.0.1 sk-video"),
+    ],
+)
+def test_redact_masks_more_credential_shapes(text, expected):
+    assert redact(text) == expected
+
+
+def test_redact_url_keeps_the_path_for_structured_output():
+    url = f"https://u:{SECRET}@files.example/pkg-1.0.tar.gz?token={SECRET}&a=b#egg=x"
+    assert redact_url(url) == "https://files.example/pkg-1.0.tar.gz?token=***&a=***#egg=x"
+
+
+def test_json_names_a_skipped_url_requirement_by_its_path(fake_pypi, capsys, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "requirements.txt").write_text(f"https://u:{SECRET}@files.example/pkg-1.0.tar.gz\n", encoding="utf-8")
+    main(["requirements.txt", "-p", "3.13", "-t", "linux-x86_64", "--json"])
+    skipped = json.loads(capsys.readouterr().out)["skipped"]
+    assert [entry["name"] for entry in skipped] == ["https://files.example/pkg-1.0.tar.gz"]
