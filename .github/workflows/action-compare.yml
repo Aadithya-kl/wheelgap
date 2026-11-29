@@ -144,7 +144,8 @@ jobs:
           # The lock records pyyaml==6.0.3 from the project, whose pyproject.toml isn't here: relaxing it comes first
           # (no edit is named, as wheelgap can't see the file), and each command is its own <code>.
           grep -qF 'Relax <code>pyyaml&#61;&#61;6&#46;0&#46;3</code> where the project requires it' "$COMMENT"
-          grep -qF 'run <code>uv lock --upgrade-package pyyaml</code>&#44; then <code>uv sync</code>' "$COMMENT"
+          # --refresh-package for the project, whose built metadata uv would otherwise reuse after the relax.
+          grep -qF 'run <code>uv lock --upgrade-package pyyaml --refresh-package app</code>&#44; then <code>uv sync</code>' "$COMMENT"
           [ "$(grep -c '^<tr><td>' "$COMMENT")" = 2 ]
           cp tests/fixtures/actioncompare/pyyaml-base/uv.lock action-compare-test/uv.lock
 
