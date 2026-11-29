@@ -38,9 +38,9 @@ checks passes with no comment. For a summary-only gate, drop `comment: true` and
 [Below](#compare-to) has the details.
 
 - `on: pull_request`: `compare-to: base` compares the pull request with its base branch, so it needs that event.
-- `fetch-depth: 0` gives git the base branch's lockfile. A private repository needs it with
-  `persist-credentials: false`, which keeps the token out of the checkout, since the base commit can't be fetched
-  later without one.
+- `fetch-depth: 0` gives git the base branch's lockfile. With 0.14.0, a private repository needs it with
+  `persist-credentials: false`, which keeps the token out of the checkout: 0.14.0 can't fetch the base commit later
+  without credentials ([below](#compare-to)).
 - `args` starts with the lockfile, then only `-p`, `-t` and the other target options ([below](#compare-to)). Pass
   `-p` explicitly: otherwise the runner's own Python is checked.
 
