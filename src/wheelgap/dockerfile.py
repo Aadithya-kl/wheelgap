@@ -1869,10 +1869,20 @@ class _UvFlag:
     repeat: bool = False  # uv takes it more than once at one level: a list flag, or a counted one (-qq)
     equals: bool = True  # with a value: also read as `--flag=VALUE`
     listed: str = ""  # how the "only reads" messages name it, if not by its first name
+    opposite: str = ""  # the flag that undoes it: whichever of the two comes last counts, and resets the other's count
+    env: str = ""  # the UV_ setting uv reads as this flag, where it matters: with `opposite` last, uv exits
 
     @property
     def shown(self) -> str:
         return self.listed or self.names[0]
+
+    @property
+    def takes(self) -> str:
+        """The values uv takes, for a message."""
+        if self.value == _UV_PACKAGE_NAME:
+            return "a package name"
+        choices = (self.value or "").split("|")
+        return f"{', '.join(choices[:-1])} or {choices[-1]}"
 
 
 # uv's package names: ASCII letters or digits at both ends, with -, _ or . between; it exits on any other value.
@@ -1886,9 +1896,12 @@ _UV_BOTH = frozenset(("install", "sync"))
 # values, where uv takes it and whether it may be repeated can't disagree between the two readers. uv exits (code
 # 2, "cannot be used multiple times") when a flag that isn't a list or a count is given twice at one command level,
 # an alias counting as the same flag (`--compile --compile-bytecode`), and --dockerfile-inputs refuses that line too.
-# A flag given once before `install` and once after it is two levels, which uv takes (`uv pip -q install -q`).
-# scripts/check_uv_flags.py checks every row against a real uv: each spelling taken once at each level it lists,
-# a second use refused or taken as `repeat` says, and each pair of aliases the same (uv 0.13.1 and 0.13.10).
+# A flag given once before `install` and once after it is two levels, which uv takes (`uv pip -q install -q`). A
+# flag's `opposite` resets its count (`--break-system-packages --no-break-system-packages --break-system-packages`
+# runs), and a UV_ setting uv reads as a flag counts against that flag's opposite (_uv_env_problem).
+# scripts/check_uv_flags.py checks every row against a real uv, and CI runs it with the uv setup-uv installs: each
+# spelling taken once at each level it lists, a second use refused or taken as `repeat` says, each pair of aliases
+# the same, the opposites, and every UV_ setting --dockerfile-inputs takes against every flag of the table.
 #
 # Of pip's harmless flags above uv takes --upgrade (-U), --quiet (-q), --compile and --break-system-packages with the
 # same meaning, it has no --no-input, --root-user-action or --prefer-binary, and it takes --disable-pip-version-check
@@ -1916,7 +1929,7 @@ _UV_FLAGS = (
     _UvFlag(("--no-install-workspace",), _UV_SYNC_ONLY),
     _UvFlag(("--no-install-local",), _UV_SYNC_ONLY),
     _UvFlag(("--inexact",), _UV_SYNC_ONLY),
-    _UvFlag(("--no-cache", "--no-cache-dir"), _UV_ALL, listed="--no-cache, --no-cache-dir"),
+    _UvFlag(("--no-cache", "--no-cache-dir", "-n"), _UV_ALL, listed="--no-cache (-n), --no-cache-dir"),
     _UvFlag(("--upgrade", "-U"), _UV_INSTALL, listed="--upgrade (-U)"),
     _UvFlag(("--quiet", "-q"), _UV_ALL, repeat=True, listed="--quiet (-q)"),
     _UvFlag(("--verbose", "-v"), _UV_ALL, repeat=True, listed="--verbose (-v)"),
@@ -1932,8 +1945,13 @@ _UV_FLAGS = (
     _UvFlag(("--output-format",), _UV_BOTH, "text|json"),
     _UvFlag(("--color",), _UV_ALL, "auto|always|never"),
     _UvFlag(("--keyring-provider",), _UV_BOTH, "disabled|subprocess"),
-    _UvFlag(("--break-system-packages",), _UV_INSTALL),
-    _UvFlag(("--no-break-system-packages",), _UV_INSTALL),
+    _UvFlag(
+        ("--break-system-packages",),
+        _UV_INSTALL,
+        opposite="--no-break-system-packages",
+        env="UV_BREAK_SYSTEM_PACKAGES",  # uv exits on it with a last --no-break-system-packages, whatever its value
+    ),
+    _UvFlag(("--no-break-system-packages",), _UV_INSTALL, opposite="--break-system-packages"),
     _UvFlag(("--strict",), _UV_INSTALL),
     _UvFlag(("--no-python-downloads",), _UV_ALL),
     _UvFlag(("--system-certs",), _UV_ALL),
@@ -2000,6 +2018,23 @@ def _uv_flags_problem(read: Sequence[tuple[_UvFlag, str, str | None]]) -> str | 
             spelled = "" if seen[flag] == text == name else f" (here as {seen[flag]} and {text})"
             return f"uv exits when {name} is repeated{spelled}; drop one"
         seen[flag] = text
+        if flag.opposite:
+            seen.pop(_UV_FLAG_NAMES[flag.opposite], None)  # uv keeps only the last of the two
+    return None
+
+
+def _uv_env_problem(flags: Sequence[str], settings: Mapping[str, str]) -> str | None:
+    """Why uv exits on a line whose flags at one level are `flags` (canonical names, in order) with the UV_ settings
+    `settings` set (each with where it was set), or None: a setting uv reads as a flag, whatever its value, conflicts
+    with that flag's opposite when the opposite is the last of the two on the line."""
+    for flag in _UV_FLAGS:
+        if flag.env in settings and flag.opposite:
+            last = next((name for name in reversed(flags) if name in (flag.names[0], flag.opposite)), None)
+            if last == flag.opposite:
+                return (
+                    f"{flag.env} is set {settings[flag.env]}, and uv exits when {flag.opposite} then comes after any "
+                    f"{flag.names[0]} on the line, whatever the setting's value; drop one"
+                )
     return None
 
 
@@ -2723,6 +2758,8 @@ class _Install:
     sync: bool = False  # `uv sync`, which installs the lock beside pyproject.toml in its working folder
     sync_no_dev: bool = False  # `uv sync --no-dev`
     no_python_downloads: bool = False  # `uv sync --no-python-downloads`, which stops uv fetching a Python a pin names
+    uv_flags: tuple[str, ...] = ()  # the _UV_FLAGS read after `install` or `sync`, by canonical name, in order
+    uv_env: frozenset[str] = frozenset()  # the UV_ settings this RUN sets, for _uv_env_problem
     pytorch: bool = False  # the explicit requirements on the exact approved index form, with no lookup
 
 
@@ -2973,6 +3010,7 @@ class _RunReader:
         depth = 0  # inside if, for, while, until or { }
         risky_setting: str | None = None
         risky_values: dict[str, str] = {}  # UV_ settings on this RUN whose values uv refuses, by name
+        uv_settings: set[str] = set()  # the UV_ settings this RUN sets (for any command: read as set for all)
         uv_installs: list[_Install] = []  # the uv installs of this RUN, which read those settings
         project_environment = False  # UV_PROJECT_ENVIRONMENT set on this RUN, which a read `uv sync` refuses
         no_downloads = False  # UV_PYTHON_DOWNLOADS set on this RUN to a value that turns Python downloads off
@@ -3045,6 +3083,8 @@ class _RunReader:
                     # `export $(cat .env | xargs)`: any name, PIP_ and UV_ settings among them.
                     risky_setting = f"`{words[0].text} {unknown.text}` may set any variable, PIP_ and UV_ ones too:"
             for name, value in assigns:
+                if name.startswith("UV_"):
+                    uv_settings.add(name)
                 if _installer_setting(name):
                     risky_setting = name
                 if (problem := _uv_value_problem(name, value.text if value.exact else None)) is not None:
@@ -3186,6 +3226,8 @@ class _RunReader:
             (p for n, p in risky_values.items() if any(_uv_reads(n, install) for install in uv_installs)), None
         ):
             stop(problem)
+        for install in uv_installs:
+            install.uv_env = frozenset(uv_settings)
         if risky_setting and names_installer:
             if risky_setting.endswith(":"):
                 stop(f"{risky_setting} a setting on this RUN may change what pip or uv installs")
@@ -3596,10 +3638,19 @@ class _RunReader:
         if problem := _uv_flags_problem(read):
             stop(f"`{shown}`: {problem}")
         if other:
+            word = other[0]
+            if not word.startswith("-"):  # not echoed: it may be a URL with credentials
+                what = "a word that isn't a flag"
+            elif (flag := _UV_FLAG_NAMES.get(word.partition("=")[0])) is not None and "sync" in flag.where:
+                what = f"{word.partition('=')[0]} without a value uv takes ({flag.takes})"
+            else:
+                what = word.partition("=")[0]
+            valued = [flag.names[0] for flag in _UV_FLAGS if "sync" in flag.where and flag.value is not None]
             stop(
-                f"`{shown}`: only `uv sync --locked` or `--frozen` is read by --dockerfile-inputs, optionally with "
-                f"{_uv_flags_listed('sync', ('--locked', '--frozen'))} (with a value uv takes), and this one may "
-                "change what is installed"
+                f"`{shown}`: {what} isn't read here: only `uv sync --locked` or `--frozen` is read by "
+                f"--dockerfile-inputs, optionally with {_uv_flags_listed('sync', ('--locked', '--frozen'))} "
+                f"({', '.join(valued[:-1])} and {valued[-1]} with a value uv takes), and other flags may change "
+                "what is installed"
             )
         seen = {flag.names[0] for flag, _, _ in read}
         if ("--locked" in seen) == ("--frozen" in seen):
@@ -3618,6 +3669,7 @@ class _RunReader:
             sync=True,
             sync_no_dev="--no-dev" in seen,
             no_python_downloads="--no-python-downloads" in seen,
+            uv_flags=tuple(flag.names[0] for flag, _, _ in read),
         )
 
     def _pip(self, number, args, uv, uv_system, shown, stop):  # type: ignore[no-untyped-def]
@@ -3683,10 +3735,12 @@ class _RunReader:
         # name, and a value the installer doesn't take leaves the flag among the names, for _pip_install_files to
         # refuse.
         named: list[str] = []
+        has_files = False  # a -r or -c FILE: not only installer tools
+        uv_flags: tuple[str, ...] = ()
         if uv:
             read, named = _read_uv_flags(rest[1:], "install")
-            if any(flag.names[0] in ("-r", "-c") for flag, _, _ in read):
-                named = [*named, "-r"]  # files to install from: not only installer tools
+            uv_flags = tuple(flag.names[0] for flag, _, _ in read)
+            has_files = any(name in ("-r", "-c") for name in uv_flags)
         i = 1
         while not uv and i < len(rest):
             if width := _read_flag_words(rest, i):
@@ -3696,14 +3750,24 @@ class _RunReader:
                 named.append(rest[i])
             i += 1
         tools = [_requirement_name(text) for text in named]
-        if named and all(tool_name in _INSTALLER_TOOLS for tool_name in tools):
+        if named and not has_files and all(tool_name in _INSTALLER_TOOLS for tool_name in tools):
             if any(tool_name == "pip" and _not_newest(text) for tool_name, text in zip(tools, named, strict=True)):
                 # A pip other than the newest may pick other files (older pips don't know newer manylinux tags).
                 return "warning", f"`{shown}`, which installs a pip version wheelgap doesn't answer for"
             return "installer-tools", " ".join(dict.fromkeys(tools))
         files, constraints, prefer_binary, names, no_deps, upgrade = _pip_install_files(number, rest, uv, uv_system)
         return "install", _Install(
-            uv, files, constraints, prefer_binary, names, None, None, globs=globs, no_deps=no_deps, upgrade=upgrade
+            uv,
+            files,
+            constraints,
+            prefer_binary,
+            names,
+            None,
+            None,
+            globs=globs,
+            no_deps=no_deps,
+            upgrade=upgrade,
+            uv_flags=uv_flags,
         )
 
 
@@ -4303,6 +4367,7 @@ def _dockerfile_requirements(
     downloads_off_env = False
     uv_system = False  # ENV UV_SYSTEM_PYTHON=1: uv reads it as --system
     uv_value_errors: dict[str, str] = {}  # ENV and ARG UV_ settings whose values uv refuses, for a uv install
+    uv_settings: dict[str, str] = {}  # the UV_ settings an ENV or ARG put in the environment, with where
     arg_values: dict[str, bool] = {}  # the names in env that an ARG set, and whether --build-arg gave the value
     bash = False  # SHELL ["/bin/bash", "-c"]: `&>` is a redirect, not `&`
     env_names: set[str] = set()  # the names an ENV set
@@ -4583,6 +4648,9 @@ def _dockerfile_requirements(
             raise DockerfileError(reader.uv_config_error)
         if error := next((e for n, e in uv_value_errors.items() if _uv_reads(n, install)), None):
             raise DockerfileError(error)
+        settings = uv_settings | dict.fromkeys(install.uv_env, "on this RUN")
+        if install.uv and (problem := _uv_env_problem(install.uv_flags, settings)):
+            raise DockerfileError(f"line {number}: {problem}")
         if install.sync:
             read_sync(install)
             return
@@ -4890,6 +4958,8 @@ def _dockerfile_requirements(
                             )
                         )
                     continue
+                if name.startswith("UV_"):
+                    uv_settings[name] = f"by the {keyword} on line {number}"
                 own_value = value  # before an ENV of the same name makes it ambiguous
                 if keyword == "ARG" and name in env_names:
                     # BuildKit puts an ARG with a value in the environment over an earlier ENV of the same name
