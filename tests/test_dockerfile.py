@@ -6776,6 +6776,125 @@ def test_dockerfile_requirements_stops_on_review_cases(tmp_path, body, error):
         _inputs(tmp_path, body)
 
 
+_ANY_VARIABLE = "may set any variable, PIP_ and UV_ ones too: a setting on this RUN may change what pip or uv"
+
+
+@pytest.mark.parametrize(
+    ("run", "error"),
+    [
+        # A name that isn't literal can be any setting: the other index would go unnoticed. A known name is shown
+        # as it expands, an unknown one as written.
+        (
+            "X=PIP_INDEX_URL; export $X=https://idx.example/simple; pip install -r requirements.txt",
+            "`export PIP_INDEX_URL=…`",
+        ),
+        (
+            "X=PIP_INDEX_URL && export ${X}=https://idx.example && pip install -r requirements.txt",
+            "`export PIP_INDEX_URL=…`",
+        ),
+        (
+            "X=UV_INDEX_URL; export $X=https://idx.example; uv pip install --system -r requirements.txt",
+            "`export UV_INDEX",
+        ),
+        (
+            "X=UV_BREAK_SYSTEM_PACKAGES; export $X=1; "
+            "uv pip install --system --no-break-system-packages -r requirements.txt",
+            "`export UV_BREAK_SYSTEM_PACKAGES=…`",
+        ),
+        ('export "$X"=1 && pip install -r requirements.txt', "`export \\$X=…`"),
+        ("export $X=https://idx.example && pip install -r requirements.txt", "`export \\$X=…`"),
+        ("X=PIP_INDEX_URL; declare -x $X=https://idx.example; pip install -r requirements.txt", "`declare PIP_INDEX"),
+        ("X=PIP_INDEX_URL; readonly $X=https://idx.example; pip install -r requirements.txt", "`readonly"),
+        ("X=PIP_INDEX_URL; local $X=https://idx.example; pip install -r requirements.txt", "`local"),
+        ("X=PIP_INDEX_URL; builtin export $X=https://idx; pip install -r requirements.txt", "`export"),
+        ("declare -n R=PIP_INDEX_URL; R=https://idx; export R; pip install -r requirements.txt", "`declare -n`"),
+        ("X=PIP_INDEX_URL; read $X < /tmp/u; pip install -r requirements.txt", "`read … PIP_INDEX_URL`"),
+        ("read $X < /tmp/u; pip install -r requirements.txt", "`read … \\$X`"),
+        ("X=PIP_INDEX_URL; printf -v $X %s https://idx; pip install -r requirements.txt", "`printf … PIP_INDEX_URL`"),
+        ("for $X in a; do :; done; pip install -r requirements.txt", None),
+    ],
+)
+def test_dockerfile_requirements_refuses_a_setting_whose_name_isnt_literal(tmp_path, run, error):
+    with pytest.raises(DockerfileError, match=rf":4: {error or '.*'}.*{_ANY_VARIABLE}" if error else ":4: "):
+        _inputs(tmp_path, f"RUN {run}\n")
+
+
+@pytest.mark.parametrize(
+    "run",
+    [
+        # Literal names, set or exported in ways other than `export NAME=value`.
+        'export "PIP_INDEX_URL"=https://idx.example && pip install -r requirements.txt',
+        "export PIP_INDEX_URL && pip install -r requirements.txt",
+        "read PIP_INDEX_URL < /tmp/u && export PIP_INDEX_URL && pip install -r requirements.txt",
+        "printf -v PIP_INDEX_URL %s https://idx && export PIP_INDEX_URL && pip install -r requirements.txt",
+        "for PIP_INDEX_URL in https://idx; do export PIP_INDEX_URL; done; pip install -r requirements.txt",
+        "set -a; : ${PIP_INDEX_URL:=https://idx}; pip install -r requirements.txt",
+        "set -a; : ${UV_INDEX_URL=https://idx}; uv pip install --system -r requirements.txt",
+        "set -a; : $(( PIP_PRE = 1 )); pip install -r requirements.txt",
+        "set -a; : $(( UV_NO_BUILD = 1 )); uv pip install --system -r requirements.txt",
+    ],
+)
+def test_dockerfile_requirements_refuses_settings_set_indirectly(tmp_path, run):
+    with pytest.raises(DockerfileError, match=r":4: (PIP|UV)_[A-Z_]+ is set on this RUN and may change what pip"):
+        _inputs(tmp_path, f"RUN {run}\n")
+
+
+@pytest.mark.parametrize(
+    "run",
+    [
+        # Literal names that aren't settings, a nameref-free declare, and options: read as before.
+        "export X=1 PYTHONDONTWRITEBYTECODE && pip install -r requirements.txt",
+        "export -n FOO && pip install -r requirements.txt",
+        "declare -x LANG=C.UTF-8 && pip install -r requirements.txt",
+        "VERSION=1.2 && export VERSION && pip install -r requirements.txt",
+        "export PIP_NO_CACHE_DIR=1 && pip install -r requirements.txt",
+        "for f in a b; do echo $f; done; pip install -r requirements.txt",
+        "N=$(( 1 + 2 )); pip install -r requirements.txt",
+        # A setting that doesn't change what is installed, set in an expansion.
+        "set -a; : $(( PIP_DEFAULT_TIMEOUT += 1 )); pip install -r requirements.txt",
+    ],
+)
+def test_dockerfile_requirements_reads_literal_harmless_settings(tmp_path, run):
+    assert _inputs(tmp_path, f"RUN {run}\n")[0] == [4]
+
+
+@pytest.mark.parametrize(
+    ("run", "secret"),
+    [
+        ("uv sync --locked https://user:s3cret-pw@idx.example/simple", "s3cret-pw"),
+        ("uv sync --locked --config-setting=token=s3cret-pw", "s3cret-pw"),
+        ("pip install --config-setting token=s3cret-pw -r requirements.txt", "s3cret-pw"),
+        ("pip install -C build-token=s3cret-pw -r requirements.txt", "s3cret-pw"),
+        ("uv pip install --system --config-setting=token=s3cret-pw -r requirements.txt", "s3cret-pw"),
+        ("GITHUB_TOKEN=s3cret-pw npm ci && pip install -r requirements.txt", "s3cret-pw"),
+        ("MY_API_KEY=s3cret-pw make deps && pip install -r requirements.txt", "s3cret-pw"),
+        ("mytool --password s3cret-pw && pip install -r requirements.txt", "s3cret-pw"),
+        ("curl -H 'Authorization: Bearer s3cret-pw' https://x.example/a && pip install -r requirements.txt", "s3cret"),
+        ("git clone https://oauth2:s3cret-pw@git.example/r.git /src && pip install -r requirements.txt", "s3cret-pw"),
+        ("X=PIP_INDEX_URL; export $X=https://u:s3cret-pw@idx.example; pip install -r requirements.txt", "s3cret-pw"),
+        ("pip install https://u:s3cret-pw@files.example/pkg-1.0.tar.gz", "s3cret-pw"),
+        ("pip install --index-url https://u:s3cret-pw@idx.example/simple -r requirements.txt", "s3cret-pw"),
+    ],
+)
+def test_dockerfile_messages_never_echo_a_credential(tmp_path, run, secret):
+    # Every refusal or warning that quotes the RUN line is redacted (logsafe.redact), before any cut.
+    try:
+        lines, report = _inputs(tmp_path, f"RUN {run}\n")
+        text = repr((lines, report.warnings, report.notes, report.unseen))
+    except DockerfileError as error:
+        text = str(error)
+    assert secret not in text
+    assert "s3cret" not in text
+
+
+def test_requirements_file_messages_never_echo_a_credential(tmp_path):
+    path = tmp_path / "requirements.txt"
+    path.write_text("pkg @ https://u:s3cret-pw@files.example/pkg.tar.gz ; bad marker ===\n", encoding="utf-8")
+    with pytest.raises(SourceError) as error:
+        load_inputs([path])
+    assert "s3cret" not in str(error.value)
+
+
 @pytest.mark.parametrize(
     "body",
     [

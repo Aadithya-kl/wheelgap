@@ -19,8 +19,8 @@ Every run is `--dry-run --offline` in a temporary project, with a fresh cache, n
 requirements file, so nothing is downloaded or installed. Only uv's argument parsing is judged: a run counts as
 refused when uv exits 2 with clap's "For more information, try '--help'." line, whatever happens after parsing.
 
-CI runs it with the uv that setup-uv installs, and it prints the version it checked. Exit code 0 when uv agrees with
-every row, 1 when it doesn't (each disagreement is printed).
+CI runs it against a pinned uv (ci.yml), and the weekly uv flags workflow against the latest release; it prints
+the version it checked. Exit code 0 when uv agrees with every row, 1 when it doesn't (each disagreement is printed).
 """
 
 from __future__ import annotations

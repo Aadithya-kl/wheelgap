@@ -14,7 +14,7 @@ import wheelgap.logsafe
 from wheelgap import cli
 from wheelgap.cli import main
 from wheelgap.diff import main as diff_main
-from wheelgap.logsafe import CommandGuard, guarded_output, neutralize, write_command
+from wheelgap.logsafe import CommandGuard, guarded_output, neutralize, redact, write_command
 
 LEADING_COMMAND = re.compile(r"(?:\s|\ufeff|\x1b\[[0-9;]*[A-Za-z])*::")
 
@@ -415,3 +415,31 @@ def test_invalid_pixi_pypi_names_are_input_errors(capsys, fake_pypi, fixtures, t
     message = f"pixi.lock: a package has the name {name!r}, which isn't a valid package name (PEP 508)"
     assert neutralize(message) in err
     assert not commands(out + err)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("uv sync --locked https://user:secret@idx.example/simple", "uv sync --locked https://***@idx.example/simple"),
+        ("git+https://ghp_x@github.com/o/r.git", "git+https://***@github.com/o/r.git"),
+        ("pip install --config-setting=token=abc x", "pip install --config-setting=*** x"),
+        ("pip install --config-settings key=v x", "pip install --config-settings *** x"),
+        ("pip install -C build=1 -Cfoo=bar x", "pip install -C *** -C*** x"),
+        (
+            "GITHUB_TOKEN=t PIP_PASSWORD=p API_KEY=k NPM_AUTH=a PIP_PASS=x",
+            "GITHUB_TOKEN=*** PIP_PASSWORD=*** API_KEY=*** NPM_AUTH=*** PIP_PASS=***",
+        ),
+        ("--token abc --api-key=zz --password p --ssh-key k", "--token *** --api-key=*** --password *** --ssh-key ***"),
+        ("curl -H 'Authorization: Bearer abc.def' x", "curl -H 'Authorization: Bearer ***' x"),
+        # Not credentials: left as written.
+        ("pnpm -C web build; git -C /src pull; make -C dir", "pnpm -C web build; git -C /src pull; make -C dir"),
+        (
+            "--keyring-provider disabled UV_KEYRING_PROVIDER=subprocess",
+            "--keyring-provider disabled UV_KEYRING_PROVIDER=subprocess",
+        ),
+        ("Arguments to -C must be of the form KEY=VAL", "Arguments to -C must be of the form KEY=VAL"),
+        ("pip install -r requirements.txt --no-cache-dir", "pip install -r requirements.txt --no-cache-dir"),
+    ],
+)
+def test_redact(text, expected):
+    assert redact(text) == expected

@@ -1,0 +1,47 @@
+name: uv flags
+
+# Weekly: check --dockerfile-inputs' table of uv flags (_UV_FLAGS in src/wheelgap/dockerfile.py) against the latest
+# uv release with scripts/check_uv_flags.py. CI checks a pinned uv so a release can't fail unrelated PRs; this
+# catches the release that changes a flag's aliases, values, repeats or conflicts with a UV_ setting, which would
+# make --dockerfile-inputs answer for a line uv refuses (or refuse one it runs). It fails with an error annotation,
+# and the run's summary page lists each disagreement: fix the table, then move the pin in ci.yml on.
+#
+# Read-only and no secrets: every uv run is --offline in a temporary project.
+
+on:
+  schedule:
+    - cron: "41 6 * * 1" # Mondays
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "latest"
+      - name: Check the table against the latest uv
+        run: |
+          set -o pipefail
+          if ! uv run python scripts/check_uv_flags.py | tee uv-flags.log; then
+            echo "::error title=uv flag table::the latest uv disagrees with _UV_FLAGS: see the run summary"
+            exit 1
+          fi
+      - name: Summarise
+        if: always()
+        run: |
+          [ -s uv-flags.log ] || exit 0  # failed before the script reported: the log says why
+          {
+            echo "### uv flag table against the latest uv"
+            echo
+            echo '``````'
+            head -c 60000 uv-flags.log
+            echo '``````'
+          } >> "$GITHUB_STEP_SUMMARY"

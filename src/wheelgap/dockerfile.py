@@ -22,6 +22,7 @@ from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import InvalidVersion, Version
 
 from . import dockerignore
+from .logsafe import redact
 from .sources import (
     _COMMENT_RE,
     Package,
@@ -108,7 +109,16 @@ _DOCKER_TAG_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")  # distributio
 
 
 class DockerfileError(ValueError):
-    pass
+    """A Dockerfile line wheelgap can't read for sure. The message is redacted (logsafe.redact): it may quote it."""
+
+    def __init__(self, *args: object) -> None:
+        super().__init__(*(redact(arg) if isinstance(arg, str) else arg for arg in args))
+
+
+def _shown(text: str, limit: int) -> str:
+    """`text` quoted from the Dockerfile for a message: redacted first, then cut to `limit` characters, so no part of
+    a secret is left by the cut."""
+    return redact(text)[:limit]
 
 
 class UnknownImageError(DockerfileError):
@@ -1899,9 +1909,10 @@ _UV_BOTH = frozenset(("install", "sync"))
 # A flag given once before `install` and once after it is two levels, which uv takes (`uv pip -q install -q`). A
 # flag's `opposite` resets its count (`--break-system-packages --no-break-system-packages --break-system-packages`
 # runs), and a UV_ setting uv reads as a flag counts against that flag's opposite (_uv_env_problem).
-# scripts/check_uv_flags.py checks every row against a real uv, and CI runs it with the uv setup-uv installs: each
-# spelling taken once at each level it lists, a second use refused or taken as `repeat` says, each pair of aliases
-# the same, the opposites, and every UV_ setting --dockerfile-inputs takes against every flag of the table.
+# scripts/check_uv_flags.py checks every row against a real uv (CI against a pinned uv, the weekly uv flags workflow
+# against the latest release): each spelling taken once at each level it lists, a second use refused or taken as
+# `repeat` says, each pair of aliases the same, the opposites, and every UV_ setting --dockerfile-inputs takes
+# against every flag of the table.
 #
 # Of pip's harmless flags above uv takes --upgrade (-U), --quiet (-q), --compile and --break-system-packages with the
 # same meaning, it has no --no-input, --root-user-action or --prefer-binary, and it takes --disable-pip-version-check
@@ -2101,6 +2112,60 @@ class _ShellError(Exception):
 
 _SAFE_VALUE_RE = re.compile(r"[A-Za-z0-9_./:=,@%+-]+", re.ASCII)  # expands to itself, unquoted: one field, no glob
 _ASSIGNMENT_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=", re.ASCII)
+_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*", re.ASCII)
+# Assignments inside an expansion: `${NAME=value}`, `${NAME:=value}`, and `NAME=`, `NAME+=`... in `$((...))` or
+# `((...))`. They set NAME in the shell, which `set -a` or an earlier `export NAME` puts in the environment.
+_EXPANSION_ASSIGN_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*):?=", re.ASCII)
+_ARITHMETIC_RE = re.compile(r"\(\((.*?)\)\)", re.DOTALL)
+_ARITHMETIC_ASSIGN_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*(?:[-+*/%&|^]|<<|>>)?=(?!=)", re.ASCII)
+# Builtins that set or export the variables they name: `export NAME=value`, `export NAME`, `declare -x NAME`...
+_SETTING_BUILTINS = ("export", "declare", "typeset", "readonly", "local")
+
+
+def _named_variables(words: Sequence[_Word]) -> tuple[list[tuple[str, _Word]], list[str], str | None]:
+    """What `export`, `declare`, `typeset`, `readonly` or `local` sets (`words` is the command, name first):
+    (NAME, value) for each NAME=value, each NAME it names alone (which exports or marks the value NAME has), and,
+    for an operand whose name isn't literal (`export $X=value`, `export "$X"`, `export $(cat .env)`) or a nameref
+    (`declare -n R=NAME`, which makes R stand for any variable), how to show it; None when every name is literal."""
+    assigns: list[tuple[str, _Word]] = []
+    names: list[str] = []
+    for word in words[1:]:
+        if word.assigns:  # an unquoted NAME= as written
+            assigns.append((word.assigns, _Word(word.text.partition("=")[2], word.exact)))
+            continue
+        name, equals, value = word.text.partition("=")
+        if not word.exact or word.variables or not (_NAME_RE.fullmatch(name) or re.fullmatch(r"[-+][A-Za-z]+", name)):
+            return assigns, names, f"{_shown(name, 40)}{'=…' if equals else ''}"
+        if name[0] in "-+":
+            if "n" in name[1:] and words[0].text != "export":
+                return assigns, names, name  # a nameref
+        elif equals:
+            assigns.append((name, _Word(value)))  # a quoted name: `export "NAME"=value`
+        else:
+            names.append(name)
+    return assigns, names, None
+
+
+def _set_by_command(words: Sequence[_Word]) -> tuple[list[str], str | None]:
+    """The variables `read`, `printf -v`, `mapfile` or `readarray` sets (`words` is the command, name first): the
+    literal names, and how to show the first operand that may be a name but isn't literal; ([], None) for any other
+    command. Every literal operand of `read` counts, an option's value too: that only ever names more."""
+    command = words[0].text if words and words[0].exact else None
+    if command == "printf":
+        operands = [words[i + 1] for i in range(1, len(words) - 1) if words[i].text == "-v"]
+    elif command in ("read", "mapfile", "readarray"):
+        operands = list(words[1:])
+    else:
+        return [], None
+    names: list[str] = []
+    for word in operands:
+        if not word.exact or word.variables:
+            return names, _shown(word.text, 40)
+        if _NAME_RE.fullmatch(word.text):
+            names.append(word.text)
+    return names, None
+
+
 _SHELL_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*", re.ASCII)
 _OPERATORS = ("&&", "||", ";;", "|&", ";", "|", "&", "(", ")", "\n")
 _REDIRECTS = ("<<<", "<<-", "&>>", "<<", ">>", ">&", "<&", ">|", "<>", "&>", ">", "<")
@@ -2730,6 +2795,7 @@ class InputsReport:
 
     def warn(self, number: int, what: str) -> None:
         """A line that runs `what`, which wheelgap can't see into."""
+        what = redact(what)
         self.warnings.append((number, what))
         self.unseen.append((number, f"runs {what}"))
 
@@ -2954,7 +3020,7 @@ class _RunReader:
                     at = next((fields[key] for key in ("target", "dst", "destination") if key in fields), "")
                     at = _VAR_REF_RE.sub(lambda m: env.get(m.group(1) or m.group(2), "$?"), at)
                     if not at or "$" in at or (not at.startswith("/") and workdir is None):
-                        unknown_mount = f"wheelgap can't tell which folder `{flag[:60]}` covers"
+                        unknown_mount = f"wheelgap can't tell which folder `{_shown(flag, 60)}` covers"
                     else:
                         covered.append(posixpath.normpath(posixpath.join(workdir or "/", at)))
             elif not flag.startswith(("--network=", "--security=")):
@@ -3019,6 +3085,16 @@ class _RunReader:
         image_path = self.path  # a RUN is a shell of its own: what it does to PATH ends with it
         groups = self._and_or_lists(commands)
         pytorch = _pytorch_requirements(args)
+        expanded = [m.group(1) for m in _EXPANSION_ASSIGN_RE.finditer(rest)] + [
+            m.group(1)
+            for inner in _ARITHMETIC_RE.finditer(rest)
+            for m in _ARITHMETIC_ASSIGN_RE.finditer(inner.group(1))
+        ]
+        for name in expanded:
+            if name.startswith("UV_"):
+                uv_settings.add(name)
+            if _installer_setting(name):
+                risky_setting = name
         for index, command in enumerate(commands):
             words = list(command.words)
             texts = [word.text for word in words]
@@ -3047,6 +3123,12 @@ class _RunReader:
                 self._opaque_structure(number, commands, str(what), stop)
                 return []
             if first == "for":
+                # `for NAME in ...`: NAME is set, and an `export NAME` before or after puts it in the environment.
+                if len(words) > 1 and (not words[1].exact or _installer_setting(words[1].text)):
+                    risky_setting = f"`for {_shown(words[1].text, 40)}`"
+                    risky_setting += " may set any variable, PIP_ and UV_ ones too:" if not words[1].exact else ""
+                if len(words) > 1 and words[1].text.startswith("UV_"):
+                    uv_settings.add(words[1].text)
                 depth += 1
                 continue
             if depth:
@@ -3062,7 +3144,20 @@ class _RunReader:
             elif negated:
                 conditional = "negated with `!`, so the RUN succeeds only when it fails"
             # Wrappers that run the rest as the command.
-            while words and words[0].exact and words[0].text in ("sudo", "exec", "command", "nice", "nohup", "env"):
+            while (
+                words
+                and words[0].exact
+                and words[0].text
+                in (
+                    "sudo",
+                    "exec",
+                    "command",
+                    "builtin",
+                    "nice",
+                    "nohup",
+                    "env",
+                )
+            ):
                 wrapper = words[0].text
                 words = words[1:]
                 if wrapper == "command" and words and words[0].text in ("-v", "-V"):
@@ -3077,11 +3172,22 @@ class _RunReader:
                 if wrapper in ("sudo", "env", "nice") and words and words[0].text.startswith("-"):
                     rest = " ".join(word.text for word in words)
                     words = [_Word(f"{wrapper} {rest}", exact=False)]
-            if words and words[0].exact and words[0].text in ("export", "declare", "typeset", "readonly", "local"):
-                assigns += [(w.assigns, _Word(w.text.partition("=")[2], w.exact)) for w in words[1:] if w.assigns]
-                if unknown := next((w for w in words[1:] if not w.exact), None):
-                    # `export $(cat .env | xargs)`: any name, PIP_ and UV_ settings among them.
-                    risky_setting = f"`{words[0].text} {unknown.text}` may set any variable, PIP_ and UV_ ones too:"
+            named: list[str] = []
+            if words and words[0].exact and words[0].text in _SETTING_BUILTINS:
+                found, named, unknown = _named_variables(words)
+                assigns += found
+                if unknown is not None:
+                    # `export $(cat .env | xargs)`, `export $X=value`: any name, PIP_ and UV_ settings among them.
+                    risky_setting = f"`{words[0].text} {unknown}` may set any variable, PIP_ and UV_ ones too:"
+            else:
+                named, unknown = _set_by_command(words)
+                if unknown is not None:
+                    risky_setting = f"`{words[0].text} … {unknown}` may set any variable, PIP_ and UV_ ones too:"
+            for name in named:
+                if name.startswith("UV_"):
+                    uv_settings.add(name)
+                if _installer_setting(name):
+                    risky_setting = name
             for name, value in assigns:
                 if name.startswith("UV_"):
                     uv_settings.add(name)
@@ -3140,7 +3246,7 @@ class _RunReader:
                             if (arg_values or {})[name]
                             else f"the default of ARG {name}={env[name]}; pass --build-arg if the build sets one"
                         )
-                        self.report.notes.append((number, "arg-value", f"this install uses {how}"))
+                        self.report.notes.append((number, "arg-value", redact(f"this install uses {how}")))
                 detail.unseen, detail.mounts = len(self.report.unseen), tuple(covered)
                 detail.scripts = len(self.report.scripts)
                 detail.created = len(self.created)
@@ -3207,19 +3313,20 @@ class _RunReader:
                     )
                 if _names_config(text):
                     self.config_error = (
-                        f"line {number}: `{' '.join(texts)[:60]}` names {text}, which may be a pip or uv config file"
+                        f"line {number}: `{_shown(' '.join(texts), 60)}` names {text}, which may be a pip or uv "
+                        "config file"
                     )
                     break
                 if self.uv_config_error is None and "pyproject.toml" in text.lower():
                     self.uv_config_error = (
-                        f"line {number}: `{' '.join(texts)[:60]}` names {text}, which may be a pyproject.toml with "
-                        "a [tool.uv] table uv pip install reads settings from"
+                        f"line {number}: `{_shown(' '.join(texts), 60)}` names {text}, which may be a "
+                        "pyproject.toml with a [tool.uv] table uv pip install reads settings from"
                     )
                 configured = _config_folder(folder) or folder in self.venvs or _within(folder, self.config_dirs)
                 if configured and not self._copies_no_config(words):
                     self.config_error = (
-                        f"line {number}: `{' '.join(texts)[:60]}` writes into {text}, where pip or uv may read a "
-                        "config file"
+                        f"line {number}: `{_shown(' '.join(texts), 60)}` writes into {text}, where pip or uv may "
+                        "read a config file"
                     )
                     break
         if problem := next(
@@ -3468,7 +3575,7 @@ class _RunReader:
         """(class, detail) for one simple command: ("install", _Install), ("warning", what it runs), or a class it is
         passed over as. A command that installs Python packages in a way that isn't read is an error (`stop`)."""
         first = words[0]
-        shown = " ".join(word.text for word in words)[:70]
+        shown = _shown(" ".join(word.text for word in words), 70)
         if not first.exact:
             return "warning", f"`{shown}`, a command name wheelgap can't resolve"
         name = first.text
@@ -3476,7 +3583,8 @@ class _RunReader:
         pythonish = _PIP_RE.fullmatch(base) or _PYTHON_RE.fullmatch(base)
         texts = [word.text for word in words[1:]]
         if (pythonish or base == "uv") and (index := _install_index_option(texts, uv=True)):
-            shown = f"{name} … {index}"  # don't echo a URL through a Python selection diagnostic
+            # Not the words after an index option: a URL may hold credentials even where redact() can't tell.
+            shown = f"{name} … {index}"
         if (_PIP_RE.fullmatch(base) and texts[:1] and texts[0] in _PIP_PROBES) or (
             _PYTHON_RE.fullmatch(base)
             and (
@@ -3639,7 +3747,7 @@ class _RunReader:
             stop(f"`{shown}`: {problem}")
         if other:
             word = other[0]
-            if not word.startswith("-"):  # not echoed: it may be a URL with credentials
+            if not word.startswith("-"):  # not named: it may be a URL (`shown` quotes it, redacted by _shown)
                 what = "a word that isn't a flag"
             elif (flag := _UV_FLAG_NAMES.get(word.partition("=")[0])) is not None and "sync" in flag.where:
                 what = f"{word.partition('=')[0]} without a value uv takes ({flag.takes})"
@@ -4919,8 +5027,8 @@ def _dockerfile_requirements(
             # (bash's own expansions, brace lists and process substitution, are never taken as plain words).
             if not _SHELL_RE.fullmatch(args):
                 run_error = (
-                    f"line {number}: SHELL {args[:60]} changes how RUN lines run: --dockerfile-inputs only reads "
-                    "sh, dash, ash and bash run with -c (and -e, -u, -x, -o pipefail)"
+                    f"line {number}: SHELL {_shown(args, 60)} changes how RUN lines run: --dockerfile-inputs only "
+                    "reads sh, dash, ash and bash run with -c (and -e, -u, -x, -o pipefail)"
                 )
             bash = re.match(r'\[\s*"(?:/bin/|/usr/bin/)?bash"', args) is not None
         elif keyword in ("ENV", "ARG"):

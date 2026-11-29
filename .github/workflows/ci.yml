@@ -59,9 +59,21 @@ jobs:
       - run: uv run --group dev ruff check --output-format=github .
       - run: uv run --group dev ruff format --check --diff .
       - run: uv run --group dev mypy
-      # --dockerfile-inputs' table of uv flags (_UV_FLAGS) against the uv setup-uv installs: offline, about 30 s.
-      - name: uv flag table
-        run: uv run python scripts/check_uv_flags.py
+
+  uv-flags:
+    # --dockerfile-inputs' table of uv flags (_UV_FLAGS) against a real uv, offline, in about a minute. The uv is
+    # pinned, so a new uv release can't fail an unrelated PR: the weekly uv flags workflow checks the latest one.
+    # Move the pin on when that workflow passes with a newer uv (and the table's comments say which it checked).
+    name: uv flag table (uv 0.13.10)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.10"
+      - run: uv run python scripts/check_uv_flags.py
 
   dogfood:
     name: wheelgap checks its own uv.lock (via the action)

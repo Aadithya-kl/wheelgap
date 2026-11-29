@@ -30,6 +30,7 @@ from packaging.version import InvalidVersion, Version
 
 from . import cutoff as cutoffs
 from .cutoff import describe, is_duration, parse_cutoff
+from .logsafe import redact
 from .targets import PLATFORMS
 
 if TYPE_CHECKING:
@@ -48,7 +49,10 @@ LOCKFILES = (
 
 
 class SourceError(ValueError):
-    pass
+    """An input wheelgap can't read for sure. The message is redacted (logsafe.redact): it may quote the input."""
+
+    def __init__(self, *args: object) -> None:
+        super().__init__(*(redact(arg) if isinstance(arg, str) else arg for arg in args))
 
 
 # A Poetry 2.x lock's extras for an extras selection: (every extra in its [extras] table, the ones selected), canonical.

@@ -351,7 +351,11 @@ copy changes the dependency set):
 #### What is refused, and why
 
 Each item is exit 2, `path:line` with the reason; nothing is looked up. "Before an install" means before one
-wheelgap reads, in an earlier `RUN` or earlier on the same one.
+wheelgap reads, in an earlier `RUN` or earlier on the same one. **After 0.14.0**, a reason or warning that quotes the line hides what looks
+like a credential, as `***`: a URL's user and password, the value of `--config-setting` / `-C KEY=VALUE` or of a
+flag such as `--token` or `--password`, a `NAME=VALUE` whose name has a part such as `TOKEN`, `PASSWORD` or
+`SECRET` (or ends in `_KEY` or `_PASS`), and an `Authorization:` header. The same goes for an error that quotes a
+requirements file or a lockfile line.
 
 | Refused | Why | What to do instead |
 | --- | --- | --- |
@@ -375,7 +379,7 @@ wheelgap reads, in an earlier `RUN` or earlier on the same one.
 | An install under `RUN --mount=type=bind`, `secret` or `ssh`, or under a cache or tmpfs mount over the requirements file's folder, a pip config folder, or a folder wheelgap can't resolve | Which file is read may differ per build | Unmount the folder, or copy the file in |
 | A requirements file that an earlier unread command names, or names a folder or glob that covers it (`sed -i … requirements.txt`, `curl -o`, `git clone … .`), or that `tar`, `unzip` or `patch` in its folder, or `git checkout`/`pull`/`reset`/`stash`/`apply`/… anywhere, may have changed | What the file says at build time isn't what is on disk | `COPY` the file in, or move the command after the install |
 | A command that names a pip or uv config file (`pip.conf`, `uv.toml`, `.netrc`, `/etc/xdg/pip`) or writes a whole folder pip reads one from (`cp -r cfg/. /etc/`, `mv cfg /root/.config`, a home folder, `/usr/local`) | The config may change what the install fetches | Move the write after the install |
-| `PIP_…`/`UV_…` set on the `RUN` (by an assignment, `export`, `declare -x` or `typeset -x`, or an `export` whose names aren't known, such as `export $(cat .env \| xargs)`) or by `ENV`/`ARG`, unless in the fine list above | The setting may change which files are picked | Drop the setting, or use a form the list above allows |
+| `PIP_…`/`UV_…` set on the `RUN` (by an assignment, `export`, `declare -x` or `typeset -x`, or an `export` whose names aren't known, such as `export $(cat .env \| xargs)`) or by `ENV`/`ARG`, unless in the fine list above. **After 0.14.0**, also one named with no value (`export PIP_INDEX_URL`, `export "PIP_INDEX_URL"=…`), or set by `read`, `printf -v`, a `for` loop or `${PIP_…:=…}` / `$(( … ))`; and on a `RUN` that installs, any `export`, `declare`, `typeset`, `readonly`, `local`, `read` or `printf -v` whose name isn't literal (`export $X=…`) or a `declare -n` | The setting may change which files are picked | Drop the setting, or use a form the list above allows |
 | `ADD`, globs in `COPY` | Which files land is unknown | Use `COPY` with literal paths |
 | A `COPY --from` that may put a requirements file where an install reads it, bring a pip or uv config file (also into a folder an `ENV HOME`, `XDG_CONFIG_HOME` or `XDG_CONFIG_DIRS` points pip at), or land on the image's Python or pip before an install (`/usr/local`, `/usr/local/lib`, the bin folders, `/root/.local`, a home folder, a venv); a `COPY --from` into the working folder (or of a standard-library or pip module's name into it) before `python -m pip`, which imports from there first; with `--deps`, any `COPY --from` that may bring packages before an install | What it brings isn't followed — it may hold packages, a config file or another pip | Copy from the build context, or move the `COPY --from` after the install |
 | An `ENV PATH`, `PYTHONPATH`, `PYTHONUSERBASE`, `PYTHONHOME` or `VIRTUAL_ENV` that names a folder a `COPY --from` brings, before an install, whether the `ENV` comes before the `COPY --from` or after it | The install may run another pip or Python, or see packages wheelgap doesn't follow | Move the `ENV` after the last install |

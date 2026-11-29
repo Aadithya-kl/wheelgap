@@ -49,6 +49,49 @@ def neutralize(line: str) -> str:
 # What the guard writes instead of an error it can't print safely, such as one raised while writing.
 _FALLBACK = "wheelgap: error: an internal error occurred while writing output\n"
 
+# Credentials in text quoted from an input (a RUN line, a requirements line), for redact(). A secret-like name has
+# a part (between _ or -) such as TOKEN, PASSWORD or SECRET, or ends in a part such as KEY or PASS after another
+# (API_KEY, --ssh-key, PIP_PASS): KEY=VAL in prose, KEYRING_PROVIDER and --keyring-provider aren't.
+_STRONG = r"(?:token|password|passwd|secret|credentials?|apikey|auth)"
+_WEAK = r"(?:key|pass|pwd)"
+
+
+def _secret_name(chars: str) -> str:
+    """A regex for a secret-like name made of `chars`, whose parts are split by _ or -."""
+    return (
+        rf"(?:{chars}*(?<![A-Za-z0-9]){_STRONG}(?![A-Za-z0-9]){chars}*"
+        rf"|{chars}*[A-Za-z0-9][_-]{_WEAK}(?![A-Za-z0-9_-]))"
+    )
+
+
+_SECRET_NAME = _secret_name("[A-Za-z0-9_]")
+_SECRET_FLAG = _secret_name("[A-Za-z0-9-]")
+_REDACTIONS = (
+    # The userinfo of a URL: https://user:secret@host, git+https://token@host.
+    (re.compile(r"(?i)(\b[a-z][a-z0-9+.-]*://)[^/\s@'\"`]+@"), r"\1***@"),
+    # --config-setting / --config-settings and their value, and pip's -C KEY=VALUE (`-C` alone is a folder to git,
+    # make, tar and pnpm): a build backend may take a token there.
+    (re.compile(r"(?<![\w-])(--config-settings?)(=|\s+)(?!\*\*\*)[^\s'\"`]+"), r"\1\2***"),
+    (re.compile(r"(?<![\w-])(-C)(\s*)(?!\*\*\*)[^\s'\"`=]+=[^\s'\"`]*"), r"\1\2***"),
+    # A flag with a secret-like name, and its value: --token X, --api-key=X, --password X.
+    (re.compile(rf"(?i)(?<![\w-])(--?{_SECRET_FLAG})(=|\s+)(?!\*\*\*)[^\s'\"`]+"), r"\1\2***"),
+    # NAME=VALUE with a secret-like NAME: GITHUB_TOKEN=..., PIP_PASSWORD=..., API_KEY=...
+    (re.compile(rf"(?i)(?<![\w-])({_SECRET_NAME})=(?!\*\*\*)[^\s'\"`]+"), r"\1=***"),
+    # An Authorization header's credentials.
+    (re.compile(r"(?i)\b(authorization:\s*(?:basic|bearer|token)?\s*)[^\s'\"`]+"), r"\1***"),
+)
+
+
+def redact(text: str) -> str:
+    """`text`, quoted from an input, with what looks like a credential replaced by ***: a URL's userinfo, the value
+    of --config-setting (-C), of a flag with a secret-like name (--token, --password, --api-key) and of a NAME=VALUE
+    with one (GITHUB_TOKEN=..., PIP_PASSWORD=...), and an Authorization header. Every message that quotes a
+    Dockerfile, a requirements file or a lockfile goes through it (DockerfileError and SourceError do it themselves);
+    quoting text cut short goes through it before the cut, so no part of a secret is left."""
+    for pattern, replacement in _REDACTIONS:
+        text = pattern.sub(replacement, text)
+    return text
+
 
 class CommandGuard(io.TextIOBase):
     """A text stream that writes each complete line to `raw` through neutralize().
