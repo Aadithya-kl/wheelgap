@@ -19,6 +19,7 @@ import email.parser
 import posixpath
 import re
 import shlex
+import tomllib
 import urllib.error
 from collections.abc import Callable, Collection
 from dataclasses import dataclass, field, replace
@@ -37,7 +38,7 @@ from .check import ABI3_ON_FREETHREADED, Row, Status, marker_value, reachable, r
 from .cutoff import describe, is_duration, parse_cutoff
 from .deps import METADATA_MAX_BYTES, _os_family
 from .origin import known_pypi
-from .sources import Package, Source
+from .sources import Package, Source, SourceError, _script_metadata
 from .suggest import DEADLINE, TIMEOUT, Suggestion
 from .targets import Target
 
@@ -848,17 +849,29 @@ def _blocking(c: Cell, via: str = "requirement") -> Constraint | None:
     return own if own is not None and not own.allows and own.requirements and own.via == via else None
 
 
+# A requirement's name and extras as written (`asyncpg[sa]`, `PyYAML`), before its version specifier.
+_HEAD = re.compile(r"\s*[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?\s*(?:\[[^\]]*\])?\s*")
+
+
 def relaxed(requirement: str, version: str) -> str | None:
-    """What to write instead of a requirement that leaves `version` out (asyncpg==0.29.0 -> asyncpg>=0.30.0): at
-    least that release, then the clauses of it that still allow it and bound it from above (<3, !=2.1.1), in the
-    order written; an exclusion below the release is moot. The lock's release no longer satisfies it, so a plain
-    `uv lock` has to move it. None when it can't be read."""
+    """A requirement that leaves `version` out, as its file writes it, with only its version specifier changed to let it
+    in (`asyncpg[sa] == 0.29.0; python_version >= '3.10'` -> `asyncpg[sa]>=0.30.0; python_version >= '3.10'`): at
+    least that release, then the clauses that still allow it and bound it from above (<3, !=2.1.1), in the order
+    written; an exclusion below the release is moot. The name's spelling, the extras and the marker stay as written.
+    The lock's release no longer satisfies it, so a plain `uv lock` has to move it. None when it can't be read."""
     try:
         req, v = Requirement(requirement), Version(version)
     except (InvalidRequirement, InvalidVersion):
         return None
+    head = _HEAD.match(requirement)
+    if req.url or head is None:
+        return None
+    body, semicolon, marker = requirement[head.end() :].partition(";")
+    spec = body.strip()
+    if spec.startswith("(") and spec.endswith(")"):  # PEP 508's NAME (SPEC) form
+        spec = spec[1:-1]
     kept = []
-    for clause in _clauses(requirement[len(req.name) :]):
+    for clause in (c.strip() for c in spec.split(",") if c.strip()):
         try:
             s = next(iter(SpecifierSet(clause)))
         except (InvalidSpecifier, StopIteration):
@@ -871,12 +884,165 @@ def relaxed(requirement: str, version: str) -> str | None:
         except InvalidVersion:  # a wildcard (!=0.29.*): kept
             pass
         kept.append(str(s))
-    return req.name + ",".join([f">={version}", *kept])
+    out = requirement[: head.end()].rstrip() + ",".join([f">={version}", *kept])
+    if semicolon:
+        out += body[len(body.rstrip()) :] + semicolon + marker  # the marker and the spacing before it, as written
+    try:
+        new = Requirement(out)
+    except InvalidRequirement:
+        return None
+    if (new.name, new.extras, str(new.marker)) != (req.name, req.extras, str(req.marker)):
+        return None
+    return out if new.specifier.contains(v, prereleases=True) else None
 
 
-def _clauses(spec: str) -> list[str]:
-    """A specifier's clauses as written (packaging's SpecifierSet sorts them)."""
-    return [c.strip() for c in spec.split(";", 1)[0].split(",") if c.strip()]
+@dataclass(frozen=True)
+class Edit:
+    """A requirement to change before uv can lock an upgrade: in `file` (a pyproject.toml, as the advice names it, or a
+    script with a `# /// script` block), `old` exactly as written there, to `new`."""
+
+    file: str
+    old: str
+    new: str
+    script: bool = False
+
+
+def _specs(requirements: Collection[str]) -> list[str]:
+    """Each requirement's specifier, normalized, to compare what the lock recorded with what a file writes."""
+    out = []
+    for r in requirements:
+        try:
+            out.append(str(Requirement(r).specifier))
+        except InvalidRequirement:
+            out.append(f"? {r}")
+    return sorted(set(out))
+
+
+def _left_out(written: list[str], key: str, target: Target, version: Version) -> list[str] | None:
+    """The requirements among `written` (as a file writes them) for the package `key` whose marker holds on the
+    target and whose specifier leaves `version` out; None when a marker can't be decided there."""
+    out = []
+    for text in written:
+        try:
+            req = Requirement(text)
+        except InvalidRequirement:
+            continue
+        if canonicalize_name(req.name) != key:
+            continue
+        marker = str(req.marker) if req.marker else None
+        holds = (
+            True
+            if marker is None
+            else marker_value(marker, target, extras=frozenset(_EXTRA_RE.findall(marker)) or None)
+        )
+        if holds is None:
+            return None
+        if holds and req.specifier and not req.specifier.contains(version, prereleases=True):
+            out.append(text)
+    return out
+
+
+def _table(value: object) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _strings(value: object) -> list[str]:
+    return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
+
+
+def _written(data: dict, root: bool) -> list[str]:
+    """The requirements a pyproject.toml writes that uv locks: [project] dependencies and optional-dependencies,
+    [dependency-groups], [tool.uv] dev-dependencies and, for the workspace root, constraint-dependencies."""
+    project, tool = _table(data.get("project")), _table(data.get("tool"))
+    uv = _table(tool.get("uv"))
+    out = _strings(project.get("dependencies"))
+    for table in (project.get("optional-dependencies"), data.get("dependency-groups")):
+        for group in table.values() if isinstance(table, dict) else []:
+            out += _strings(group)
+    out += _strings(uv.get("dev-dependencies"))
+    if root:
+        out += _strings(uv.get("constraint-dependencies"))
+    return out
+
+
+def lock_requirements(cell: Cell) -> list[str]:
+    """For an upgrade cell of a uv.lock, the requirements (NAME + specifier) uv recorded from the project or script
+    that leave the release out: what `uv lock --upgrade-package` can't move past."""
+    source, pkg = cell.source, cell.row.package
+    if source.kind != "uv" or cell.version is None:
+        return []
+    if source.uv_script is None:
+        own = _blocking(cell)
+        return list(own.requirements) if own is not None else []
+    manifest = source.uv_manifest if isinstance(source.uv_manifest, dict) else {}
+    entries = [e for e in manifest.get("requirements", []) if isinstance(e, dict) and _key(e) == pkg.key]
+    texts = []
+    for e in entries:
+        spec, marker = e.get("specifier", ""), e.get("marker")
+        if isinstance(spec, str) and spec and (marker is None or isinstance(marker, str)):
+            texts.append(f"{pkg.name}{spec}" + (f"; {marker}" if marker else ""))
+    try:
+        found = _left_out(texts, pkg.key, cell.target, Version(cell.version))
+    except InvalidVersion:
+        return []
+    return [t.split(";", 1)[0] for t in found] if found is not None else texts
+
+
+def edits(cell: Cell) -> tuple[Edit, ...] | None:
+    """For an upgrade cell of a uv.lock: the edits that let the release in, each requirement quoted from the file that
+    writes it (a workspace member's own pyproject.toml, a script's `# /// script` block). () when nothing the project
+    writes holds it back; None when something does but wheelgap can't tell exactly what or where (the file can't be
+    read, a marker can't be decided, or the files don't say what the lock recorded): then no edit is directed."""
+    source, pkg = cell.source, cell.row.package
+    recorded = lock_requirements(cell)
+    if not recorded or cell.version is None:
+        return ()
+    try:
+        version = Version(cell.version)
+    except InvalidVersion:
+        return None
+    found: list[tuple[str, str]] = []
+    if source.uv_script is not None:
+        try:
+            block = _script_metadata(Path(source.uv_script))
+        except (OSError, SourceError):
+            return None
+        written = _left_out(_strings(block.get("dependencies")), pkg.key, cell.target, version)
+        if written is None:
+            return None
+        found = [(source.uv_script, w) for w in written]
+    else:
+        if source.path is None:
+            return None
+        base, folder = source.path.parent, str(source.uv_pyproject.parent) if source.uv_pyproject is not None else "."
+        members = ["."] + [
+            where
+            for p in source.uv_packages or []
+            if isinstance(src := p.get("source"), dict)
+            for where in [src.get("editable", src.get("virtual"))]
+            if isinstance(where, str)
+        ]
+        for member in dict.fromkeys(posixpath.normpath(m) for m in members):
+            rel = posixpath.normpath(posixpath.join(member, "pyproject.toml"))
+            try:
+                data = tomllib.loads((base / rel).read_text(encoding="utf-8-sig"))
+            except (OSError, UnicodeError, tomllib.TOMLDecodeError):
+                return None
+            written = _left_out(_written(data, root=rel == "pyproject.toml"), pkg.key, cell.target, version)
+            if written is None:
+                return None
+            shown = rel if folder == "." else str(Path(folder) / rel)
+            found += [(shown, w) for w in written]
+    # What the files write must be what the lock recorded: else the lock is stale, or a setting wheelgap doesn't read
+    # (a uv.toml's constraint-dependencies) holds it back, and an edit named here could leave the lock as it is.
+    if not found or _specs([w for _, w in found]) != _specs(recorded):
+        return None
+    out = []
+    for file, old in found:
+        if (new := relaxed(old, cell.version)) is None:
+            return None
+        out.append(Edit(file, old, new, script=source.uv_script is not None))
+    return tuple(dict.fromkeys(out))
 
 
 def _relax_lines(cells: list[Cell], code: Callable[[str], str]) -> list[str]:
@@ -929,27 +1095,45 @@ def _how(source: Source, cells: list[Cell], code: Callable[[str], str] = _plain)
             f": uv moves each to the newest release your constraints allow, so check that it's at least "
             f"{', '.join(map(code, pins))}, then run wheelgap again."
         )
-        # The project's own pin or upper bound that leaves the release out: uv lock --upgrade-package can't move past
-        # it, so the edit comes first, then a uv lock, which must re-resolve what the edit changed.
-        changes: dict[str, dict[str, str]] = {}
-        free: list[str] = []
+        # The project's or script's own pin or upper bound that leaves the release out: uv lock --upgrade-package
+        # can't move past it, so the edit comes first, quoted from the file that writes it, then a uv lock, which must
+        # re-resolve what the edit changed. Where wheelgap can't tell what to edit, it says what to relax, not how.
+        found: dict[Edit, None] = {}
+        relax: dict[str, None] = {}
+        held: list[Cell] = []  # the cells whose requirement can't be edited for them
+        upgrade: list[str] = []  # the names uv lock needs --upgrade-package for: the edits make uv re-resolve the rest
         for c in cells:
-            own = _blocking(c) if source.uv_script is None else None
-            written = {r: new for r in own.requirements if (new := relaxed(r, c.version or ""))} if own else {}
-            if own is not None and len(written) == len(own.requirements):
-                changes.setdefault(own.file, {}).update(written)
-            else:
-                free.append(c.row.package.name)
-        if changes and source.uv_script is None:
+            wanted = edits(c)
+            if wanted:
+                found.update(dict.fromkeys(wanted))
+                continue
+            upgrade.append(c.row.package.name)
+            if wanted is None:
+                held.append(c)
+                relax.update(dict.fromkeys(lock_requirements(c)))
+        if found or relax:
+            steps = []
+            per_file: dict[tuple[str, bool], list[Edit]] = {}
+            for e in found:
+                per_file.setdefault((e.file, e.script), []).append(e)
+            for (file, script), es in per_file.items():
+                place = f"the {code('# /// script')} block of {code(file)}" if script else code(file)
+                steps.append(f"In {place}, change " + ", ".join(f"{code(e.old)} to {code(e.new)}" for e in es))
+            if relax:
+                whose = "the script" if source.uv_script is not None else "the project"
+                steps.append(
+                    f"Relax {', '.join(map(code, relax))} where {whose} requires it, so it allows "
+                    f"{', '.join(map(code, _pins(held)))}"
+                )
+            steps = steps[:1] + [step[0].lower() + step[1:] for step in steps[1:]]  # one sentence
+            options = "".join(f" --upgrade-package {n}" for n in dict.fromkeys(upgrade))
+            if source.uv_script is not None:
+                return [f"{'; '.join(steps)}; then run {code(f'uv lock --script {source.uv_script}{options}')}{check}"]
             folder = str(source.uv_pyproject.parent) if source.uv_pyproject is not None else "."
             where = "the project folder" if folder == "." else code(folder)
-            edits = "; ".join(
-                f"In {code(file if folder == '.' or source.uv_pyproject is None else str(source.uv_pyproject))}, "
-                "change " + ", ".join(f"{code(old)} to {code(new)}" for old, new in each.items())
-                for file, each in changes.items()
-            )
-            lock = "uv lock" + "".join(f" --upgrade-package {n}" for n in dict.fromkeys(free))
-            return [f"{edits}; then, in {where}, run {code(lock)}, then {code('uv sync')}{check}"]
+            return [
+                f"{'; '.join(steps)}; then, in {where}, run {code(f'uv lock{options}')}, then {code('uv sync')}{check}"
+            ]
         if source.uv_script is not None:
             return [
                 f"For {code(Path(source.uv_script).name)}'s lock, run "
@@ -1232,7 +1416,15 @@ def _lines(
 def _notes(c: Cell, code: Callable[[str], str]) -> tuple[str, ...]:
     """What an upgrade line says about one cell: the user's own requirement, the cutoff, and for a --deps dependency
     what brings it in (it has no line of its own to change)."""
-    notes = [constraint_text(own, code)] if (own := constraint(c)) is not None else []
+    own = constraint(c)
+    if own is not None and not own.allows and c.source.kind == "uv" and c.source.uv_pyproject is not None:
+        # A workspace member's requirement: name its own pyproject.toml, which the edit changes, not the root's.
+        folder = str(c.source.uv_pyproject.parent)
+        root = own.file if folder == "." else str(Path(folder) / own.file)
+        files = {e.file for e in edits(c) or ()}
+        if len(files) == 1 and files != {root}:
+            own = replace(own, file=files.pop())
+    notes = [constraint_text(own, code)] if own is not None else []
     if c.cutoff is not None:
         notes.append(cutoff_text(c, code))
     if transitive(c.row, c.target, c.source) and (through := c.row.direct_via.get(c.target)):
@@ -1304,11 +1496,15 @@ def _gap_wheel_json(fill: gapwheels.Fill) -> dict[str, object]:
     return {"wheel": fill.wheel.wheel, "url": fill.wheel.url, "sha256": fill.wheel.sha256, "unofficial": True}
 
 
-def _constraint_json(c: Constraint, version: str | None = None) -> dict[str, object]:
-    out: dict[str, object] = {"file": c.file, "requirements": list(c.requirements), "allows": c.allows, "via": c.via}
-    if version is not None:  # an upgrade's: what to write instead of each requirement that leaves the release out
-        out["change_to"] = None if c.allows else [relaxed(r, version) for r in c.requirements]
-    return out
+def _constraint_json(c: Constraint) -> dict[str, object]:
+    return {"file": c.file, "requirements": list(c.requirements), "allows": c.allows, "via": c.via}
+
+
+def _edits_json(cell: Cell) -> list[dict[str, str]] | None:
+    """--json's `edits`: what to change before `how`'s command can move a uv.lock; None when a requirement of the
+    project holds the release back but wheelgap can't tell exactly what or where."""
+    found = edits(cell)
+    return None if found is None else [{"file": e.file, "from": e.old, "to": e.new} for e in found]
 
 
 # Around each code span while how_parts reads how's text; neither can be in a path, name or specifier.
@@ -1348,7 +1544,8 @@ def to_json(cell: Cell) -> dict[str, object]:
             },
             "how": " ".join(how(cell.source, [cell])),
             "how_parts": how_parts(cell.source, [cell]),
-            "constraint": None if c is None else _constraint_json(c, cell.version or ""),
+            "constraint": None if c is None else _constraint_json(c),
+            "edits": _edits_json(cell),
             "gap_wheel": None if cell.fill is None else _gap_wheel_json(cell.fill),
         }
     if cell.kind == GAP_WHEEL and cell.fill is not None:

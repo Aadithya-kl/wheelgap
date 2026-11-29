@@ -1364,6 +1364,7 @@ def test_fix_json_has_each_cells_fix_and_a_summary(capsys, fake_pypi, gap_wheels
             "how": how,
             "how_parts": parts,
             "constraint": None,
+            "edits": [],
             "gap_wheel": fallback,
         },
         "win-amd64": {
@@ -1374,6 +1375,7 @@ def test_fix_json_has_each_cells_fix_and_a_summary(capsys, fake_pypi, gap_wheels
             "how": how,
             "how_parts": parts,
             "constraint": None,
+            "edits": [],
             "gap_wheel": None,
         },
     }
@@ -1629,16 +1631,22 @@ def test_fix_upgrade_for_a_uv_lock(capsys, fake_pypi, gap_wheels, tmp_path, spec
         "requirements": [f"fixme{specifier}"] if specifier else [],
         "allows": "==" not in specifier,
         "via": "requirement",
-        "change_to": ["fixme>=1.4"] if "==" in specifier else None,
     }
+    # The edit, quoted from the file; none where the requirement allows the release.
+    edit = {"file": str(tmp_path / "pyproject.toml"), "from": "fixme==1.0", "to": "fixme>=1.4"}
+    assert cell["edits"] == ([edit] if "==" in specifier else [])
     assert cell["how"] == how
 
 
 ASYNCPG = "manylinux_2_17_{}.manylinux2014_{}"
 
 
-def asyncpg_project(tmp_path, monkeypatch, requirement="asyncpg==0.29.0", specifier="==0.29.0"):
-    """A uv project whose pyproject.toml pins asyncpg 0.29.0, which has no linux-aarch64 wheel; 0.30.0 has one."""
+def asyncpg_project(
+    tmp_path, monkeypatch, requirement="asyncpg==0.29.0", specifier="==0.29.0", members=(), metadata=None
+):
+    """A uv project whose pyproject.toml pins asyncpg 0.29.0, which has no linux-aarch64 wheel; 0.30.0 has one.
+    `members`: workspace members (folder, requirement), each with its own pyproject.toml, in place of the root's;
+    `metadata`: the requires-dist entry the lock records, when it isn't just the specifier."""
     wheels = {
         v: [f"asyncpg-{v}-cp312-cp312-{ASYNCPG.format(a, a)}.whl" for a in arches]
         for v, arches in (
@@ -1647,15 +1655,25 @@ def asyncpg_project(tmp_path, monkeypatch, requirement="asyncpg==0.29.0", specif
         )
     }
     monkeypatch.setitem(FAKE_INDEX, "asyncpg", {v: [*ws, f"asyncpg-{v}.tar.gz"] for v, ws in wheels.items()})
-    (tmp_path / "pyproject.toml").write_text(
-        f'[project]\nname = "app"\nversion = "0"\ndependencies = ["{requirement}"]\n', encoding="utf-8"
-    )
+    entry = metadata or f'{{ name = "asyncpg", specifier = "{specifier}" }}'
+    dep = '{ name = "asyncpg" }'
+    projects = [("app", ".", requirement)] if not members else [("app", ".", None)]
+    projects += [(f"m{i}", folder, req) for i, (folder, req) in enumerate(members)]
+    lock = 'version = 1\nrequires-python = ">=3.12"\n\n'
+    if members:  # every member of a workspace is a root
+        lock += f"[manifest]\nmembers = {json.dumps([n for n, _, _ in projects])}\n\n"
+    for name, folder, req in projects:
+        (tmp_path / folder).mkdir(parents=True, exist_ok=True)
+        deps = f"[{json.dumps(req)}]" if req else "[]"
+        workspace = f"\n[tool.uv.workspace]\nmembers = {json.dumps([f for f, _ in members])}\n" if folder == "." else ""
+        (tmp_path / folder / "pyproject.toml").write_text(
+            f'[project]\nname = "{name}"\nversion = "0"\ndependencies = {deps}\n{workspace}', encoding="utf-8"
+        )
+        lock += f'[[package]]\nname = "{name}"\nversion = "0"\nsource = {{ editable = "{folder}" }}\n'
+        lock += f"dependencies = [{dep if req else ''}]\n\n"
+        lock += f"[package.metadata]\nrequires-dist = [{entry if req else ''}]\n\n"
     (tmp_path / "uv.lock").write_text(
-        'version = 1\nrequires-python = ">=3.12"\n\n'
-        '[[package]]\nname = "app"\nversion = "0"\nsource = { editable = "." }\n'
-        'dependencies = [{ name = "asyncpg" }]\n\n'
-        f'[package.metadata]\nrequires-dist = [{{ name = "asyncpg", specifier = "{specifier}" }}]\n\n'
-        '[[package]]\nname = "asyncpg"\nversion = "0.29.0"\nsource = { registry = "https://pypi.org/simple" }\n'
+        lock + '[[package]]\nname = "asyncpg"\nversion = "0.29.0"\nsource = { registry = "https://pypi.org/simple" }\n'
         'sdist = { url = "https://files.example/asyncpg-0.29.0.tar.gz" }\n'
         f'wheels = [{{ url = "https://files.example/{wheels["0.29.0"][0]}" }}]\n',
         encoding="utf-8",
@@ -1698,19 +1716,21 @@ def test_fix_says_to_edit_a_pin_that_holds_a_uv_lock_back_first(capsys, fake_pyp
         "requirements": ["asyncpg==0.29.0"],
         "allows": False,
         "via": "requirement",
-        "change_to": ["asyncpg>=0.30.0"],
     }
+    assert cell["edits"] == [
+        {"file": str(tmp_path / "pyproject.toml"), "from": "asyncpg==0.29.0", "to": "asyncpg>=0.30.0"}
+    ]
 
 
 @pytest.mark.parametrize(
     ("requirement", "specifier", "edit"),
     [
         # An upper bound or ~= gives way to at least the release; an exclusion below it is moot.
-        ("asyncpg>=0.28,<0.30", ">=0.28, <0.30", "change asyncpg>=0.28, <0.30 to asyncpg>=0.30.0"),
+        ("asyncpg>=0.28,<0.30", ">=0.28, <0.30", "change asyncpg>=0.28,<0.30 to asyncpg>=0.30.0"),
         (
             "asyncpg~=0.29.0,!=0.29.1",
             "~=0.29.0, !=0.29.1",
-            "change asyncpg~=0.29.0, !=0.29.1 to asyncpg>=0.30.0",
+            "change asyncpg~=0.29.0,!=0.29.1 to asyncpg>=0.30.0",
         ),
     ],
 )
@@ -1722,11 +1742,102 @@ def test_fix_says_how_to_relax_an_upper_bound_that_holds_a_uv_lock_back(
     assert f"In {tmp_path / 'pyproject.toml'}, {edit}; then, in {tmp_path}, run uv lock, then uv sync: " in out
 
 
-def test_fix_relaxed_requirement():
-    assert fix.relaxed("asyncpg==0.29.0", "0.30.0") == "asyncpg>=0.30.0"
-    assert fix.relaxed("numpy<2,!=1.26.1", "2.1.0") == "numpy>=2.1.0"  # <2 leaves 2.1.0 out; !=1.26.1 is moot
-    assert fix.relaxed("numpy<3,!=2.1.1", "2.1.0") == "numpy>=2.1.0,<3,!=2.1.1"
-    assert fix.relaxed("not a requirement", "1.0") is None
+@pytest.mark.parametrize(
+    ("written", "shown"),
+    [
+        ("asyncpg==0.29.0", "asyncpg>=0.30.0"),
+        # Only the specifier changes: the name's spelling, extras, spacing before the marker and the marker stay.
+        ("asyncpg == 0.29.0", "asyncpg>=0.30.0"),
+        ("AsyncPG[sa]==0.29.0", "AsyncPG[sa]>=0.30.0"),
+        ("asyncpg[sa] == 0.29.0 ; python_version >= '3.10'", "asyncpg[sa]>=0.30.0 ; python_version >= '3.10'"),
+        ("asyncpg (==0.29.0)", "asyncpg>=0.30.0"),
+        ("asyncpg<0.30,!=0.29.1", "asyncpg>=0.30.0"),  # <0.30 leaves 0.30.0 out; !=0.29.1 is moot
+        ("asyncpg<1,!=0.30.1", "asyncpg>=0.30.0,<1,!=0.30.1"),
+        ("not a requirement", None),
+        ("asyncpg @ https://example.com/asyncpg.tar.gz", None),
+    ],
+)
+def test_fix_relaxed_changes_only_the_specifier(written, shown):
+    assert fix.relaxed(written, "0.30.0") == shown
+
+
+def test_fix_quotes_the_requirement_as_the_file_writes_it(capsys, fake_pypi, gap_wheels, tmp_path, monkeypatch):
+    # #862 review: asyncpg[sa]==0.29.0 was quoted as asyncpg==0.29.0, which isn't in the file, and replaced by
+    # asyncpg>=0.30.0, which drops the extra (lxml[html_clean] lost lxml-html-clean); spaces broke a find-and-replace.
+    written = "AsyncPG[sa] == 0.29.0 ; python_version >= '3.10'"
+    metadata = (
+        '{ name = "asyncpg", extras = ["sa"], specifier = "==0.29.0", marker = "python_full_version >= \'3.10\'" }'
+    )
+    args = asyncpg_project(tmp_path, monkeypatch, written, metadata=metadata)
+    _, out, _ = run(capsys, *args)
+    new = "AsyncPG[sa]>=0.30.0 ; python_version >= '3.10'"
+    assert (
+        f"In {tmp_path / 'pyproject.toml'}, change {written} to {new}; then, in {tmp_path}, run uv lock, then " in out
+    )
+    cell = gap_wheels_json(capsys, *args)[1]["packages"][0]["fix"]["linux-aarch64"]
+    assert cell["edits"] == [{"file": str(tmp_path / "pyproject.toml"), "from": written, "to": new}]
+
+
+@pytest.mark.parametrize("both", [False, True])
+def test_fix_names_the_workspace_member_whose_pin_holds_a_uv_lock_back(
+    capsys, fake_pypi, gap_wheels, tmp_path, monkeypatch, both
+):
+    # #862 review: the pin was only in packages/svc/pyproject.toml, and the advice named the root's pyproject.toml,
+    # where editing changes nothing. Each member that pins it is named, by its path.
+    members = [("packages/svc", "asyncpg==0.29.0")] + ([("packages/web", "asyncpg<0.30")] if both else [])
+    args = asyncpg_project(tmp_path, monkeypatch, members=members, metadata=None)
+    if both:  # the lock records each member's own specifier
+        lock = (tmp_path / "uv.lock").read_text(encoding="utf-8")
+        at = lock.rindex('specifier = "==0.29.0"')
+        (tmp_path / "uv.lock").write_text(lock[:at] + 'specifier = "<0.30"' + lock[at + 22 :], encoding="utf-8")
+    _, out, _ = run(capsys, *args)
+    svc, web = (str(tmp_path / "packages" / m / "pyproject.toml") for m in ("svc", "web"))
+    edit = f"In {svc}, change asyncpg==0.29.0 to asyncpg>=0.30.0"
+    if both:
+        edit += f"; in {web}, change asyncpg<0.30 to asyncpg>=0.30.0"
+    assert f"{edit}; then, in {tmp_path}, run uv lock, then uv sync: " in out
+    assert f"In {tmp_path / 'pyproject.toml'}" not in out and "--upgrade-package" not in out
+    if not both:
+        assert f"(needs {svc}'s asyncpg==0.29.0 relaxed)" in out
+
+
+def test_fix_says_what_to_relax_when_it_cant_tell_where(capsys, fake_pypi, gap_wheels, tmp_path, monkeypatch):
+    # The lock records asyncpg==0.29.0, but no pyproject.toml writes it (a uv.toml's constraint, a stale lock): no
+    # edit is named, and uv lock gets --upgrade-package, which moves it once the requirement is relaxed.
+    args = asyncpg_project(tmp_path, monkeypatch, requirement="asyncpg")
+    _, out, _ = run(capsys, *args)
+    assert (
+        "Relax asyncpg==0.29.0 where the project requires it, so it allows asyncpg==0.30.0; then, in "
+        f"{tmp_path}, run uv lock --upgrade-package asyncpg, then uv sync: "
+    ) in out
+    assert "change asyncpg" not in out
+    assert gap_wheels_json(capsys, *args)[1]["packages"][0]["fix"]["linux-aarch64"]["edits"] is None
+
+
+def test_fix_says_to_edit_a_scripts_pin_before_locking_it(capsys, fake_pypi, gap_wheels, tmp_path, monkeypatch):
+    # #862 review: a script lock got uv lock --script ... --upgrade-package, which can't move past the script's pin.
+    args = asyncpg_project(tmp_path, monkeypatch)
+    script = tmp_path / "tool.py"
+    script.write_text('# /// script\n# dependencies = ["asyncpg == 0.29.0"]\n# ///\nprint()\n', encoding="utf-8")
+    lock = (tmp_path / "uv.lock").read_text(encoding="utf-8")
+    lock = (
+        lock[: lock.index("[[package]]")]
+        + '[manifest]\nrequirements = [{ name = "asyncpg", specifier = "==0.29.0" }]\n\n'
+    )
+    lock += (
+        (tmp_path / "uv.lock")
+        .read_text(encoding="utf-8")
+        .split('[[package]]\nname = "asyncpg"', 1)[1]
+        .join(['[[package]]\nname = "asyncpg"', ""])
+    )
+    (tmp_path / "tool.py.lock").write_text(lock, encoding="utf-8")
+    args[0] = str(tmp_path / "tool.py.lock")
+    _, out, _ = run(capsys, *args)
+    assert (
+        f"In the # /// script block of {script}, change asyncpg == 0.29.0 to asyncpg>=0.30.0; then run "
+        f"uv lock --script {script}: "
+    ) in out
+    assert "--upgrade-package" not in out
 
 
 def test_fix_says_nothing_about_a_constraint_it_doesnt_read():
@@ -2144,6 +2255,7 @@ def test_fix_moves_a_pre_release_pin_to_a_final_release(capsys, fake_pypi, gap_w
         "how": None,
         "how_parts": None,
         "constraint": None,
+        "edits": [],
         "gap_wheel": None,
     }
 

@@ -456,6 +456,7 @@
                                 }
                             },
                             "how": {"type": "string", "description": "kind upgrade: what to run or change for this input, such as uv lock --upgrade-package NAME for a uv.lock, or the pin to write in a requirements file."},
+                            "edits": {"type": ["array", "null"], "description": "From 0.15.0 on, kind upgrade: for a uv.lock, the requirements to change before how's uv lock can move it, each quoted from the file that writes it (a workspace member's pyproject.toml by its path, or a script with a # /// script block), with only its version specifier changed (extras, the name's spelling and the marker kept): file, from and to. [] when nothing the project writes holds the release back, or for another input; null when something does but wheelgap can't tell exactly what or where, and how then says what to relax.", "items": {"type": "object", "additionalProperties": false, "required": ["file", "from", "to"], "properties": {"file": {"type": "string"}, "from": {"type": "string"}, "to": {"type": "string"}}}},
                             "how_parts": {"type": "array", "description": "From 0.15.0 on, kind upgrade: how in pieces, whose texts joined give how; code is true for each name, file, requirement or command (Markdown's code spans), so a report can show each one on its own.", "items": {"type": "object", "additionalProperties": false, "required": ["text", "code"], "properties": {"text": {"type": "string"}, "code": {"type": "boolean"}}}},
                             "constraint": {
                                 "type": ["object", "null"],
@@ -466,8 +467,7 @@
                                     "file": {"type": "string", "description": "Where the requirement is written, such as pyproject.toml or requirements.txt."},
                                     "requirements": {"type": "array", "items": {"type": "string"}, "description": "NAME and specifier, such as pyyaml>=6,<7: all of them when allows is true, only the ones that exclude the release when it's false."},
                                     "allows": {"type": "boolean", "description": "Whether the release is within every one of them; false: the requirement needs relaxing first."},
-                                    "via": {"enum": ["requirement", "constraint"], "description": "requirement: the package's own requirement in file; constraint: file's -c constraints, which pip applies too."},
-                                    "change_to": {"type": ["array", "null"], "items": {"type": ["string", "null"]}, "description": "From 0.15.0 on: when allows is false, what to write in place of each of requirements, in order (asyncpg==0.29.0 -> asyncpg>=0.30.0: at least the release, keeping the upper bounds and exclusions that still allow it), or null for one wheelgap can't read; null when allows is true."}
+                                    "via": {"enum": ["requirement", "constraint"], "description": "requirement: the package's own requirement in file; constraint: file's -c constraints, which pip applies too."}
                                 }
                             },
                             "gap_wheel": {
