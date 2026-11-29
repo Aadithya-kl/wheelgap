@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+
+{% block extrahead %}
+  {{ super() }}
+  <script>
+    // Before the shared wheelgap look (2026-11-29), the docs saved a fixed light or dark palette in this browser, and
+    // Material keeps a saved palette over the system setting. Forget a palette saved by that older version once, so
+    // returning visitors follow their system like everyone else; a choice made with the toggle afterwards is kept.
+    try {
+      if (localStorage.getItem("wheelgap-docs-palette") !== "2") {
+        Object.keys(localStorage).forEach(function (k) {
+          if (k.slice(-10) === ".__palette") localStorage.removeItem(k);
+        });
+        localStorage.setItem("wheelgap-docs-palette", "2");
+      }
+    } catch (e) {}
+  </script>
+{% endblock %}
