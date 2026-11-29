@@ -354,7 +354,7 @@ def test_escaping_matches_github_annotations():
     ["evil\n::error::pwned", "a%0A::warning::x", "x ##[error]y", "pkg\r::add-mask::z", "@octocat", "a" * 101],
 )
 def test_an_annotation_never_prints_untrusted_text(name):
-    entry = worse_entry(name=name) | {"line": 3}
+    entry = worse_entry(name=name) | {"file": "uv.lock", "line": 3}
     entry["new_versions"] = ["2.0\n::error::v"]
     (line,) = ac.annotations(diff_report(worse=[entry]), "uv.lock")
     assert "\n" not in line and "\r" not in line and "##[" not in line and "@" not in line
@@ -365,16 +365,30 @@ def test_an_annotation_never_prints_untrusted_text(name):
     )
 
 
-@pytest.mark.parametrize("line", ["3", True, 0, -1, 2.5, None])
-def test_an_annotation_without_a_certain_line_names_the_file(line):
-    entry = new_entry() | ({"line": line} if line is not None else {})
+@pytest.mark.parametrize(
+    "where",
+    [{"line": "3"}, {"line": True}, {"line": 0}, {"line": -1}, {"line": 2.5}, {}, {"line": 3}, {"file": "uv.lock"}]
+    + [{"file": f, "line": 3} for f in (3, "", "a\0b", "../outside.txt", "/etc/requirements.txt")],
+)
+def test_an_annotation_without_a_certain_line_names_the_file(where, monkeypatch):
+    monkeypatch.setenv("GITHUB_WORKSPACE", str(ROOT))
+    entry = new_entry() | where
     (shown,) = ac.annotations(diff_report(new=[entry]), "uv.lock")
     assert shown.startswith("::error file=uv.lock,title=nativeext 0.3%3A builds from source::")
 
 
+def test_an_annotation_goes_on_the_reported_files_line(monkeypatch):
+    monkeypatch.setenv("GITHUB_WORKSPACE", str(ROOT))
+    entry = new_entry() | {"file": "common/inc.txt", "line": 8}  # a -r include, relative to the lockfile's folder
+    (shown,) = ac.annotations(diff_report(new=[entry]), "app/requirements.txt")
+    assert shown.startswith("::error file=app/common/inc.txt,line=8,title=nativeext 0.3%3A builds from source::")
+    (shown,) = ac.annotations(diff_report(new=[entry | {"file": "../shared/inc.txt"}]), "app/requirements.txt")
+    assert shown.startswith("::error file=shared/inc.txt,line=8,")
+
+
 def test_an_annotation_outside_the_workspace_has_no_file(monkeypatch, tmp_path):
     monkeypatch.setenv("GITHUB_WORKSPACE", str(tmp_path / "elsewhere"))
-    (shown,) = ac.annotations(diff_report(new=[new_entry() | {"line": 3}]), "uv.lock")
+    (shown,) = ac.annotations(diff_report(new=[new_entry() | {"file": "uv.lock", "line": 3}]), "uv.lock")
     assert shown.startswith("::error title=nativeext 0.3%3A builds from source::nativeext 0.3 is new")
 
 

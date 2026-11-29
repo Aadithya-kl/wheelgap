@@ -24,10 +24,10 @@ doesn't import wheelgap.
 - `log` copies wheelgap's stderr to stdout with anything the Actions runner would run as a workflow command
   defused: a line whose first non-blank text is `::`, and `##[` anywhere.
 
-`report` also prints, after the counts, one `::error` annotation per package that got worse or is new with gaps,
-on its line of the lockfile (`line` in the report) as the plain check's annotations are, naming the package, its
-version and targets. A name or version is printed only when it's plain package text (letters, digits and
-`._/+!-`), else the annotation says "A package" (or leaves the version out), and the whole line is escaped as
+`report` also prints, after the counts, one `::error` annotation per package that got worse or is new with gaps, on its
+line (`file` and `line` in the report: the lockfile, or a file it includes) as the plain check's annotations are, naming
+the package, its version and targets. A name or version is printed only when it's plain package text (letters, digits
+and `._/+!-`), else the annotation says "A package" (or leaves the version out), and the whole line is escaped as
 workflow command data either way.
 
 Package names, versions and wheelgap's messages come from the pull request. They reach the log only through `log` and
@@ -461,8 +461,9 @@ def annotation_file(lockfile: str) -> str | None:
         return None
 
 
-def annotation(pkg: dict, change: str, file: str | None) -> str:
-    """One `::error` for a package `wheelgap diff` counted: `change` is "worse" or "new"."""
+def annotation(pkg: dict, change: str, lockfile: str) -> str:
+    """One `::error` for a package `wheelgap diff` counted: `change` is "worse" or "new". It goes on the line the
+    report gives (`file`, relative to the lockfile's folder, and `line`), else names the lockfile without a line."""
     name = plain(pkg.get("name"))
     if change == "worse":
         old, new = pkg.get("old_versions", []), pkg.get("new_versions", [])
@@ -489,8 +490,13 @@ def annotation(pkg: dict, change: str, file: str | None) -> str:
         message += f" Upgrading to {to} fixes it: the job summary says how."
     else:
         message += " The job summary has the details."
-    line = pkg.get("line")
-    props = [("file", file), ("line", line if file and type(line) is int and line > 0 else None)]
+    file, line = annotation_file(lockfile), None
+    where, number = pkg.get("file"), pkg.get("line")
+    if isinstance(where, str) and where and "\0" not in where and type(number) is int and number > 0:
+        # A -r include can be anywhere, so it's annotated only inside the workspace, as the lockfile is.
+        if (included := annotation_file(os.path.join(os.path.dirname(lockfile), where))) is not None:
+            file, line = included, number
+    props = [("file", file), ("line", line)]
     props.append(("title", f"{what}: {GAP_WORDS[next(s for s in GAP_WORDS if s in by_status)][0]}"))
     head = ",".join(f"{key}={escape_property(str(value))}" for key, value in props if value)
     return f"::error {head}::{escape_data(message)}"
@@ -499,10 +505,9 @@ def annotation(pkg: dict, change: str, file: str | None) -> str:
 def annotations(data: dict, lockfile: str) -> list[str]:
     """An `::error` on its lockfile line for each package that got worse or is new with gaps, at most
     ANNOTATION_LIMIT: past that, the last one says how many more there are."""
-    file = annotation_file(lockfile)
     entries = [(pkg, "worse") for pkg in data["worse"]] + [(pkg, "new") for pkg in data["new"]]
     shown = entries if len(entries) <= ANNOTATION_LIMIT else entries[: ANNOTATION_LIMIT - 1]
-    out = [annotation(pkg, change, file) for pkg, change in shown]
+    out = [annotation(pkg, change, lockfile) for pkg, change in shown]
     if more := len(entries) - len(shown):
         what = f"{more} more packages got worse or are new with gaps"
         title = escape_property(f"wheelgap: {what}")

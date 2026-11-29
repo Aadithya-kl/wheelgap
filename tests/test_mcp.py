@@ -2858,7 +2858,9 @@ def test_diff_lockfiles_matches_wheelgap_diff_json(fake_pypi, tmp_path, capsys):
     data = reply["result"]["structuredContent"]
     assert data["worse"]
     for entry in expected["worse"] + expected["new"]:
-        entry.pop("line")  # the CLI's, for the Action's annotations: a lockfile line isn't the tool's answer
+        # The CLI's, for the Action's annotations: where a package is written isn't the tool's answer.
+        entry.pop("file")
+        entry.pop("line")
     for key in ("targets", "worse", "new", "unchecked", "summary"):
         assert data[key] == expected[key]
 

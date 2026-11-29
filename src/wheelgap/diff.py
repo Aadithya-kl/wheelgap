@@ -447,15 +447,25 @@ def json_report(report: Report, targets: list[Target], fixes: Fixes | None = Non
 
 
 def add_lines(report: Report, rows: list[Row], source: Source) -> None:
-    """Add `line` to each entry of `worse` and `new`: the package's 1-based line in the new lockfile, as
-    --github-annotations finds it (github.Locator), when every entry of the name there is on that one line. The
-    Action's compare-to annotates that line."""
+    """Add `file` and `line` to each entry of `worse` and `new`: where the package is written, as
+    --github-annotations finds it (github.Locator), when every entry of the name is on that one line. `file` is
+    relative to the new lockfile's folder, with forward slashes: the lockfile's own name, or a requirements file it
+    includes with -r. The Action's compare-to annotates that line."""
+    if source.path is None:
+        return
+    folder = source.path.parent
     locator = github.Locator([source])
     for entry in report.worse + report.new:
         key = canonicalize_name(entry["name"])
         found = {locator.locate(r.package) for r in rows if r.package.key == key}
-        if len(found) == 1 and (location := found.pop()) is not None and location[1] is not None:
-            entry["line"] = location[1]
+        if len(found) != 1 or (location := found.pop()) is None or location[1] is None:
+            continue
+        try:
+            file = Path(os.path.relpath(location[0], folder)).as_posix()
+        except ValueError:  # another drive on Windows
+            continue
+        entry["file"] = file
+        entry["line"] = location[1]
 
 
 def add_comment_suggestions(report: Report, rows: list[Row], sources: list[Source], targets: list[Target]) -> None:

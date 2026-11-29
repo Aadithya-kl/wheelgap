@@ -74,8 +74,8 @@ jobs:
   that merge commit (`GITHUB_SHA`), such as the pull request's head commit, exits 2; then give a git ref instead, such
   as `compare-to: origin/main` (fetch it first), or the merge base of the two.
 - **After 0.14.0**, each package that got worse or is new with a gap also gets an error
-  [annotation](#annotations) on its line of the lockfile, naming it, its version and the targets, and the log shows
-  the same. Names that aren't plain package text are left out of the annotation ("A package"), as the pull request
+  [annotation](#annotations) on its line of the lockfile (or of a requirements file it includes with `-r`, inside the
+  repository), naming it, its version and the targets, and the log shows the same. Names that aren't plain package text are left out of the annotation ("A package"), as the pull request
   sets them.
 - The report goes to the job summary: a table of each package and target that got worse (`armlib 1.4.0 → 1.5.0`,
   `musl-aarch64`, `✓ → ● source`) and each new package's gaps. **After 0.14.0**, each row also says how to fix it
