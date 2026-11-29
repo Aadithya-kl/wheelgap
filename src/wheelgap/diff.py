@@ -37,7 +37,6 @@ How statuses rank, per target:
 from __future__ import annotations
 
 import argparse
-import copy
 import json
 import os
 import posixpath
@@ -61,8 +60,10 @@ from .check import (
     Parent,
     Row,
     Status,
+    _narrow_candidates,
     applies,
     lock_environments_note,
+    marker_value,
     narrow_to_lock_environments,
     pdm_python_value,
     reachable,
@@ -82,7 +83,6 @@ from .pypi import check_index_url
 from .sources import (
     Source,
     SourceError,
-    UvSelection,
     file_kind,
     find_lockfile,
     parse_pdm_lock,
@@ -304,8 +304,8 @@ def _entry_points(source: Source, by_name: dict[str, list[int]]) -> list[tuple[E
 
 
 def _installs(source: Source, entry: Entry, t: Target) -> set[str] | None:
-    """The names the smallest `uv sync` of `entry` installs on `t` (see Entry), as the check walks a selection; None
-    when that can't be worked out for certain: not a uv.lock with a graph, a virtual workspace, a lock with
+    """The names the smallest `uv sync` of `entry` certainly installs on `t` (see Entry); None when that can't be
+    worked out: not a uv.lock with a graph, a virtual workspace, a lock with
     `conflicts` (whose markers can turn an edge off when an item is on), or an extra or group this lock doesn't have."""
     if source.uv_packages is None or source.edges is None or source.uv_conflicts:
         return None
@@ -314,20 +314,61 @@ def _installs(source: Source, entry: Entry, t: Target) -> set[str] | None:
         return None
     kind, name = entry
     packages = source.uv_packages
-    if kind == "extra":
-        if root is None or name not in uv_extra_names(packages[root]):
-            return None
-        selection = UvSelection(extras=frozenset({name}))
-    elif kind == "group":
-        groups = {canonicalize_name(g) for g in source.uv_manifest.get("dependency-groups", {})}
+    manifest = source.uv_manifest
+    start: list[dict] = []
+    if kind == "group":
+        groups = {canonicalize_name(g) for g in manifest.get("dependency-groups", {})}
         if name not in groups | (uv_group_names(packages[root]) if root is not None else frozenset()):
             return None
-        selection = UvSelection(only_groups=frozenset({name}))
+        for g, items in manifest.get("dependency-groups", {}).items():
+            start += items if canonicalize_name(g) == name else []
+        for g, items in (packages[root].get("dev-dependencies", {}) if root is not None else {}).items():
+            start += items if canonicalize_name(g) == name else []
     else:
-        selection = UvSelection()
-    view = copy.copy(source)
-    view.uv_selection, view.uv_default_groups = selection, []
-    return {source.packages[i].key for i in reachable(view, t)}
+        start += manifest.get("requirements", [])
+        if root is not None:
+            start += packages[root].get("dependencies", [])
+        if kind == "extra":
+            if root is None or name not in uv_extra_names(packages[root]):
+                return None
+            for x, items in packages[root].get("optional-dependencies", {}).items():
+                start += items if canonicalize_name(x) == name else []
+    by_name: dict[str, list[int]] = {}
+    for i, p in enumerate(source.packages):
+        by_name.setdefault(p.key, []).append(i)
+    # Only what is installed for certain: an edge whose marker the target can't decide (platform_release, an extra)
+    # isn't followed, and an edge two entries could answer installs that name but isn't followed further.
+    names: set[str] = set()
+    seen: set[tuple[int, frozenset[str]]] = set()
+    queue: deque[tuple[int, frozenset[str]]] = deque()
+
+    def follow(items: object) -> None:
+        for d in items if isinstance(items, list) else []:
+            if not isinstance(d, dict) or not isinstance(d.get("name"), str):
+                continue
+            if marker_value(d.get("marker"), t, extras=frozenset(), groups=frozenset()) is not True:
+                continue
+            found = _narrow_candidates(
+                source, by_name.get(canonicalize_name(d["name"]), []), d.get("version"), d.get("source")
+            )
+            if not found:
+                continue
+            names.add(source.packages[found[0]].key)
+            if len(found) == 1:
+                extras = d.get("extra", [])
+                state = (found[0], frozenset(canonicalize_name(x) for x in extras if isinstance(x, str)))
+                if state not in seen:
+                    seen.add(state)
+                    queue.append(state)
+
+    follow(start)
+    while queue:
+        i, extras = queue.popleft()
+        follow(packages[i].get("dependencies", []))
+        for x, items in packages[i].get("optional-dependencies", {}).items():
+            if canonicalize_name(x) in extras:
+                follow(items)
+    return names
 
 
 def behind_missing(

@@ -1707,12 +1707,11 @@ def test_diff_counts_a_gap_on_one_target_and_excuses_it_on_another(fake_pypi, tm
 
 
 def test_diff_counts_a_gap_behind_a_missing_package_with_a_skipped_twin(fake_pypi, tmp_path, capsys):
-    # torch is two entries on musl (markers wheelgap can't decide there): one with no musl wheel, one built from git.
-    # The git one may well install, so torch isn't a blocker, and ylib's gap counts.
+    # torch is two entries on musl: one with no musl wheel, always needed, and one built from git, on a marker
+    # wheelgap can't decide there. The git one may well install, so torch isn't a blocker, and ylib's gap counts.
     git = '{ git = "https://github.com/e/torch?rev=abc#abc" }'
     forks = [
-        """{ name = "torch", version = "2.9.1", source = { registry = "https://pypi.org/simple" }, """
-        """marker = "platform_release >= '5'" }""",
+        """{ name = "torch", version = "2.9.1", source = { registry = "https://pypi.org/simple" } }""",
         f"""{{ name = "torch", version = "2.9.0", source = {git}, marker = "platform_release < '5'" }}""",
     ]
     git_torch = f'[[package]]\nname = "torch"\nversion = "2.9.0"\nsource = {git}\n\n'
@@ -1766,17 +1765,17 @@ def test_behind_missing_does_no_walk_without_a_new_gap(fake_pypi, tmp_path, caps
     (tmp_path / "renamed").mkdir()
     old, new = torch_pair(tmp_path / "renamed", torch_lock(12), torch_lock(13))
     assert main([old, new, *MUSL_AND_LINUX]) == 0
-    # add_skipped's 4, then only the selected installs (`uv sync --no-default-groups` on musl, old and new).
-    assert calls[:4] == [None] * 4 and len(calls) == 6 and all(c is not None for c in calls[4:])
+    # Only add_skipped's 4: the installs behind_missing checks are its own walk of the lock.
+    assert calls == [None] * 4
 
 
 def test_diff_counts_a_gap_behind_a_package_one_of_whose_entries_installs(fake_pypi, tmp_path, capsys):
-    # The new lock forks torch on a marker wheelgap can't decide on musl: 2.13.0 has no musl wheel, 2.12.0 has one.
-    # torch isn't missing everywhere it's installed there, so it's no blocker and ylib's gap counts.
+    # The new lock needs torch 2.13.0 (no musl wheel), and 2.12.0 (with one) on a marker wheelgap can't decide on
+    # musl. torch isn't missing everywhere it's installed there, so it's no blocker and ylib's gap counts.
     forks = [
-        f"""{{ name = "torch", version = "{v}", source = {{ registry = "https://pypi.org/simple" }}, """
-        f"""marker = "platform_release {op} '5'" }}"""
-        for v, op in (("2.13.0", ">="), ("2.12.0", "<"))
+        '{ name = "torch", version = "2.13.0", source = { registry = "https://pypi.org/simple" } }',
+        """{ name = "torch", version = "2.12.0", source = { registry = "https://pypi.org/simple" }, """
+        """marker = "platform_release < '5'" }""",
     ]
     old = project([TORCH]) + torch("2.9.1")
     new = project(forks) + torch("2.13.0", [YLIB]) + torch("2.12.0", [YLIB], TORCH_MUSL_WHEELS) + YLIB_PACKAGE
@@ -1800,3 +1799,17 @@ def test_diff_counts_a_gap_behind_a_missing_package_in_a_lock_with_conflicts(fak
     (tmp_path / "plain").mkdir()
     report = excused(tmp_path / "plain", capsys, before.replace(conflicts, ""), after.replace(conflicts, ""))
     assert [e["name"] for e in report["not_counted"]] == ["ylib"]
+
+
+def test_diff_counts_a_gap_behind_a_package_installed_before_only_on_a_marker_it_cant_decide(
+    fake_pypi, tmp_path, capsys
+):
+    # The old project needed torch only where platform_release >= '5', which musl-x86_64 doesn't fix: it may never
+    # have installed torch there, so `uv sync` may have worked, and ylib, now behind an unconditional torch, counts.
+    undecided = '{ name = "torch", marker = "platform_release >= \'5\'" }'
+    old, new = torch_pair(
+        tmp_path, project([undecided]) + torch("2.9.1"), project([TORCH]) + torch("2.13.0", [YLIB]) + YLIB_PACKAGE
+    )
+    assert main([old, new, "-p", "3.13", "-t", "musl-x86_64", "--json"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert [e["name"] for e in report["new"]] == ["ylib"] and report["not_counted"] == []
