@@ -182,8 +182,9 @@ def fillable(
     return fills
 
 
-def to_json(fills: list[Fill], multi_py: bool) -> list[dict]:
-    """--json's gap_wheels: one entry per filled cell."""
+def to_json(fills: list[Fill], multi_py: bool, fallback: Collection[tuple[int, Target]] = frozenset()) -> list[dict]:
+    """--json's gap_wheels: one entry per filled cell. `fallback` (fix.alternatives): the (id(row), target) of the
+    cells an official upgrade fixes too, whose gap wheel is only for when the package can't be upgraded (#827)."""
     return [
         {
             "name": f.row.package.name,
@@ -192,6 +193,8 @@ def to_json(fills: list[Fill], multi_py: bool) -> list[dict]:
             "wheel": f.wheel.wheel,
             "url": f.wheel.url,
             "sha256": f.wheel.sha256,
+            "unofficial": True,
+            "fallback": (id(f.row), f.target) in fallback,
         }
         for f in fills
     ]

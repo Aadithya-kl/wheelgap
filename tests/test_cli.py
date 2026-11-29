@@ -3115,6 +3115,16 @@ def _assert_matches_output_schema(data):
             for e in p.get("fix", {}).values()
         ]
         assert fs == {"gaps": len(kinds), **{k: kinds.count(k) for k in set(fs) - {"gaps"}}}
+        # A gap wheel is the fallback exactly where its cell's fix is an upgrade, with that wheel beside it (#827).
+        for wheel in data.get("gap_wheels", []):
+            cells = [
+                p["fix"][wheel["target"]]
+                for p in data["packages"]
+                if (p["name"], p["version"]) == (wheel["name"], wheel["version"])
+                and wheel["target"] in p.get("fix", {})
+            ]
+            assert wheel["unofficial"] is True and cells
+            assert wheel["fallback"] == any(c["kind"] == "upgrade" and c["gap_wheel"] is not None for c in cells)
     assert isinstance(data["version"], str) and data["version"]
     assert isinstance(data["sources"], list) and all(isinstance(s, str) for s in data["sources"])
     assert isinstance(data["ignored"], list) and all(isinstance(s, str) for s in data["ignored"])
@@ -3205,8 +3215,10 @@ def _assert_matches_output_schema(data):
                 "gap_wheel": {"wheel", "url", "sha256", "unofficial"},
                 "none": {"reason", "abi3_only", "build_packages"},
             }
+            # A no-fix cell whose newer releases each drop a wheel says what the nearest one drops (#827).
+            by_reason = {"loses_wheel": {"drops", "blocked"}, "uv_may_fork": {"drops", "blocked", "try", "try_in"}}
             for entry in pkg["fix"].values():
-                assert set(entry) == {"kind"} | keys[entry["kind"]]
+                assert set(entry) == {"kind"} | keys[entry["kind"]] | by_reason.get(entry.get("reason"), set())
                 if (build := entry.get("build_packages")) is not None:  # --build-info, a Linux source cell
                     assert set(build) == {"distro", "command", "packages", "needs", "distro_python"}
                     assert pkg["results"][next(k for k, v in pkg["fix"].items() if v is entry)] == "source"

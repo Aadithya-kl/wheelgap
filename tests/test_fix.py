@@ -305,6 +305,8 @@ def test_json_key_only_with_fix(capsys, fake_pypi, gap_wheels):
             "wheel": FT_WHEEL,
             "url": DOWNLOAD + FT_WHEEL,
             "sha256": "cd" * 32,
+            "unofficial": True,
+            "fallback": False,  # no newer release fixes it: the gap wheel is the only fix
         }
     ]
     assert data["fix_summary"] == {
@@ -1804,6 +1806,114 @@ def test_fix_says_uv_may_fork_where_only_another_pythons_wheel_is_lost(capsys, f
     _, out, _ = run(capsys, "pyfork==1.0", *args)
     assert "No fix yet:\n  pyfork 1.0: every newer release with a wheel drops one it has elsewhere for 3.14" in out
     assert "uv may fork" not in out
+    # #827: --json says what the line says, the nearest release and what it drops, and no command to try.
+    _, data, _ = gap_wheels_json(capsys, "pyfork==1.0", *args)
+    assert data["packages"][0]["fix"]["3.14 linux-x86_64"] == {
+        "kind": "none",
+        "reason": "loses_wheel",
+        "abi3_only": False,
+        "build_packages": None,
+        "drops": {"version": "2.0", "targets": ["3.13 linux-x86_64"]},
+        "blocked": None,
+    }
+
+
+# #827's repros, with the releases PyPI had then: pyyaml 6.0.4 has the Python 3.15 wheels 6.0.3 lacks, and lz4 4.4.5
+# and orjson 3.13.0 have no newer release; the gap wheel index has 3.15 wheels of all three.
+REPRO_827 = {
+    "lz4": {"4.4.5": ["lz4-4.4.5-cp314-cp314-manylinux_2_17_x86_64.whl", "lz4-4.4.5.tar.gz"]},
+    "orjson": {"3.13.0": ["orjson-3.13.0-cp315-cp315-win_amd64.whl", "orjson-3.13.0.tar.gz"]},
+    "pyyaml": {
+        "6.0.3": ["pyyaml-6.0.3-cp314-cp314-manylinux_2_17_x86_64.whl", "pyyaml-6.0.3.tar.gz"],
+        "6.0.4": [
+            "pyyaml-6.0.4-cp315-cp315-manylinux_2_17_x86_64.whl",
+            "pyyaml-6.0.4-cp315-cp315-win_amd64.whl",
+            "pyyaml-6.0.4.tar.gz",
+        ],
+    },
+}
+REPRO_827_ARGS = [
+    "lz4==4.4.5",
+    "pyyaml==6.0.3",
+    "orjson==3.13.0",
+    "-p",
+    "3.15",
+    "-t",
+    "linux-x86_64",
+    "-t",
+    "win-amd64",
+]
+
+
+def test_fix_json_marks_a_gap_wheel_an_upgrade_also_fixes_as_the_fallback(capsys, fake_pypi, gap_wheels, monkeypatch):
+    # #827: the pyyaml 6.0.3 gap wheel was listed in gap_wheels with nothing saying 6.0.4 fixes the same gap.
+    for name, releases in REPRO_827.items():
+        monkeypatch.setitem(FAKE_INDEX, name, releases)
+    for name, version, tags in [
+        ("lz4", "4.4.5", "cp315-cp315-manylinux_2_17_x86_64"),
+        ("lz4", "4.4.5", "cp315-cp315-win_amd64"),
+        ("orjson", "3.13.0", "cp315-cp315-manylinux_2_17_x86_64"),
+        ("pyyaml", "6.0.3", "cp315-cp315-manylinux_2_17_x86_64"),
+    ]:
+        gap_wheels.add(name, version, f"{name}-{version}-{tags}.whl")
+    _, out, _ = run(capsys, *REPRO_827_ARGS, "--fix")
+    assert "  pyyaml 6.0.3 -> 6.0.4: linux-x86_64, win-amd64\n" in out
+    assert "  pyyaml 6.0.3: linux-x86_64 (if you can't upgrade pyyaml)\n" in out
+    _, data, _ = gap_wheels_json(capsys, *REPRO_827_ARGS, "--fix")
+    assert [(w["name"], w["target"], w["unofficial"], w["fallback"]) for w in data["gap_wheels"]] == [
+        ("lz4", "linux-x86_64", True, False),
+        ("lz4", "win-amd64", True, False),
+        ("orjson", "linux-x86_64", True, False),
+        ("pyyaml", "linux-x86_64", True, True),
+    ]
+
+
+def test_fix_json_gives_a_uv_may_fork_cell_what_the_text_says(capsys, fake_pypi, gap_wheels, tmp_path, monkeypatch):
+    # #827: numpy 1.26.4 has no 3.13 wheel; 2.1.0 has one, but its Requires-Python leaves out 3.9, which 1.26.4 has a
+    # wheel for. The JSON cell said only {"kind": "none", "reason": "uv_may_fork"}.
+    cp = "manylinux_2_17_x86_64"
+    monkeypatch.setitem(
+        FAKE_INDEX,
+        "numpy",
+        {
+            "1.26.4": [f"numpy-1.26.4-cp39-cp39-{cp}.whl", f"numpy-1.26.4-cp312-cp312-{cp}.whl", "numpy-1.26.4.tar.gz"],
+            "2.0.2": [f"numpy-2.0.2-cp39-cp39-{cp}.whl", f"numpy-2.0.2-cp312-cp312-{cp}.whl", "numpy-2.0.2.tar.gz"],
+            "2.1.0": [
+                {"filename": f"numpy-2.1.0-cp313-cp313-{cp}.whl", "requires_python": ">=3.10"},
+                {"filename": "numpy-2.1.0.tar.gz", "requires_python": ">=3.10"},
+            ],
+        },
+    )
+    (tmp_path / "uv.lock").write_text(
+        'version = 1\nrequires-python = ">=3.9"\n\n'
+        '[[package]]\nname = "app"\nversion = "0"\nsource = { editable = "." }\n'
+        'dependencies = [{ name = "numpy" }]\n\n'
+        '[[package]]\nname = "numpy"\nversion = "1.26.4"\nsource = { registry = "https://pypi.org/simple" }\n'
+        'sdist = { url = "https://files.example/numpy-1.26.4.tar.gz" }\n'
+        f'wheels = [{{ url = "https://files.example/numpy-1.26.4-cp39-cp39-{cp}.whl" }}, '
+        f'{{ url = "https://files.example/numpy-1.26.4-cp312-cp312-{cp}.whl" }}]\n',
+        encoding="utf-8",
+    )
+    args = [str(tmp_path / "uv.lock"), "-p", "3.9", "-p", "3.13", "-t", "linux-x86_64", "--fix"]
+    _, out, _ = run(capsys, *args)
+    assert (
+        "  numpy 1.26.4: every newer release with a wheel drops one it has on another Python for 3.13 linux-x86_64 "
+        "(2.1.0 has none for 3.9 linux-x86_64); uv may fork numpy per Python: try uv lock --upgrade-package numpy in "
+        f"{tmp_path} and run wheelgap again\n"
+    ) in out
+    _, data, _ = gap_wheels_json(capsys, *args)
+    assert data["packages"][0]["fix"] == {
+        "3.13 linux-x86_64": {
+            "kind": "none",
+            "reason": "uv_may_fork",
+            "abi3_only": False,
+            "build_packages": None,
+            "drops": {"version": "2.1.0", "targets": ["3.9 linux-x86_64"]},
+            "blocked": None,
+            "try": "uv lock --upgrade-package numpy",
+            "try_in": str(tmp_path),
+        }
+    }
 
 
 def test_fix_shows_a_ranged_requirement_as_written(capsys, fake_pypi, gap_wheels, tmp_path):
@@ -1857,6 +1967,16 @@ def test_fix_uv_may_fork_only_where_the_project_allows_the_release(capsys, fake_
         "No fix yet:\n  pyfork 1.0: every newer release with a wheel drops one it has elsewhere for 3.14 linux-x86_64 "
         "(2.0 has none for 3.13 linux-x86_64) (pyproject.toml's pyfork<2 leaves out 2.0)\n"
     ) in out
+    _, data, _ = gap_wheels_json(capsys, str(tmp_path / "uv.lock"), "-p", "3.13,3.14", "-t", "linux-x86_64", "--fix")
+    cell = data["packages"][0]["fix"]["3.14 linux-x86_64"]
+    assert (cell["reason"], cell["drops"]) == ("loses_wheel", {"version": "2.0", "targets": ["3.13 linux-x86_64"]})
+    assert cell["blocked"] == {
+        "file": "pyproject.toml",
+        "requirements": ["pyfork<2"],
+        "allows": False,
+        "via": "requirement",
+    }
+    assert "try" not in cell
 
 
 def test_fix_uv_may_fork_names_the_script_for_a_script_lock(capsys, fake_pypi, gap_wheels, tmp_path):
@@ -1870,6 +1990,9 @@ def test_fix_uv_may_fork_names_the_script_for_a_script_lock(capsys, fake_pypi, g
     )
     _, out, _ = run(capsys, str(tmp_path / "tool.py.lock"), "-p", "3.13,3.14", "-t", "linux-x86_64", "--fix")
     assert f"try uv lock --script {tmp_path / 'tool.py'} --upgrade-package pyfork and run wheelgap again" in out
+    args = [str(tmp_path / "tool.py.lock"), "-p", "3.13,3.14", "-t", "linux-x86_64", "--fix"]
+    cell = gap_wheels_json(capsys, *args)[1]["packages"][0]["fix"]["3.14 linux-x86_64"]
+    assert (cell["try"], cell["try_in"]) == (f"uv lock --script {tmp_path / 'tool.py'} --upgrade-package pyfork", None)
 
 
 def test_fix_moves_a_pre_release_pin_to_a_final_release(capsys, fake_pypi, gap_wheels, monkeypatch):
