@@ -10,6 +10,12 @@ all.
 uvx wheelgap uv.lock -p 3.13 -t linux-aarch64,musl-aarch64
 ```
 
+<aside class="wg-try" aria-labelledby="try-in-your-browser">
+<p class="wg-try-title" id="try-in-your-browser">Try it in your browser</p>
+<p>No install: paste a GitHub repo and see which of its dependencies have no wheel for the platforms it ships to.</p>
+<p><a class="wg-try-button" href="https://wheelgap.github.io/tracker/check/">Check a repo</a></p>
+</aside>
+
 <!-- sample: uvproj -p 3.13 -t linux-aarch64,musl-aarch64 -->
 ```text
 wheelgap 0.14.0 · uv.lock · 5 packages · Python 3.13
