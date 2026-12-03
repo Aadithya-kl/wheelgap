@@ -1,7 +1,7 @@
 # Set up wheelgap-mcp in your agent
 
 `wheelgap-mcp` is wheelgap's [MCP](https://modelcontextprotocol.io/) server. It
-runs over stdio and gives an agent eight read-only tools: `check_package`,
+runs over stdio and gives an agent nine read-only tools: `check_project`, `check_package`,
 `check_lockfile`, `check_dockerfile`, `check_dist`, `diff_lockfiles`, `explain_install_failure`,
 `suggest_targets` and `list_targets`. Every
 client below starts it with the same command:
@@ -20,7 +20,7 @@ too.
 
 ## Tools
 
-All eight are read-only. Package checks look packages up on PyPI, or on a mirror of PyPI's JSON API set with
+All nine are read-only. Package checks look packages up on PyPI, or on a mirror of PyPI's JSON API set with
 `WHEELGAP_INDEX_URL` in the server's environment (not a `/simple` URL).
 Any tool that looks up packages rejects a `/simple` `WHEELGAP_INDEX_URL`
 before making a lookup; before 0.15.0, `check_package`, `explain_install_failure` and `diff_lockfiles`
@@ -31,6 +31,22 @@ read `index-url` in `[tool.wheelgap]`, a simple index whose URL has no credentia
 the command line. `list_targets` and `suggest_targets` contact nothing. Like wheelgap the server needs nothing beyond
 `packaging`.
 
+- `check_project` (Unreleased): start here when checking a project folder.
+  Pass only `path`. It finds the same input as the CLI, reports it in
+  `directory_inputs`, and discovers Python and platforms from
+  `[tool.wheelgap]`, then a single Dockerfile at the project root (its final
+  image, whose glibc or musl version wins over `[tool.wheelgap]`'s, as with
+  `--dockerfile`), then `.python-version` for Python and `[tool.uv]
+  required-environments` for platforms, then CI findings. Explicit
+  configuration wins per axis. `targets_from` explains where each axis came
+  from, including file and line for CI findings. Missing or ambiguous
+  targets return `ok: null` and `passes: null`, not a compatibility verdict:
+  so do several Dockerfiles, one that isn't at the root, a Dockerfile that
+  can't be read, and CI files that can't be read when CI supplies an axis.
+  Otherwise the answer is the same as `check_lockfile` with `fix: true`;
+  offline projects keep offline mode and omit network-dependent fixes.
+  Confirm CI and Docker image defaults match the intended deployment.
+  This checks the selected project input, not every Dockerfile install.
 - `check_package`: one package, the latest release or a given version, on each
   target. `explain: true` adds why each target with a gap can't use its
   wheels, and `dependencies: true` checks what it installs too. The response's
@@ -167,6 +183,12 @@ tool has one. `check_lockfile` and `check_dist` read the project's `pyproject.to
 before the built-in default: the lockfile's folder for `check_lockfile`, and
 for `check_dist` the nearest folder above the dist folder with a
 `pyproject.toml`.
+
+#### `check_project`
+
+| Argument | Type | Default | Description |
+| --- | --- | --- | --- |
+| `path` | string | required | Project directory, absolute path, `file://` URI or path relative to client roots. |
 
 #### `check_package`
 

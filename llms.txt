@@ -29,6 +29,8 @@ The tracker refreshes with the nightly scan and covers the latest release of eac
 
 ## Integrations
 
+- If the connected MCP server exposes `check_project` (Unreleased on main), use it first for a project folder: it discovers the input and deployment targets with provenance. A null `ok` is no verdict; ask for missing targets, then use `check_lockfile` explicitly.
+
 - [In CI (GitHub Action)](https://github.com/wheelgap/wheelgap#in-ci-github-action): the Action, `--markdown` for job summaries, `--sarif` for GitHub code scanning, `--gitlab-code-quality` for GitLab merge requests, `--junit`, and `dist:` to fail a release that drops a platform's wheels
 - [With pre-commit](https://github.com/wheelgap/wheelgap#with-pre-commit): the pre-commit hook
 - [From Python](https://github.com/wheelgap/wheelgap/blob/main/docs/python-api.md): `make_targets`, `check_package`, `check_lockfile` (with `deps=True`, everything a requirements file or `pyproject.toml` installs; `extras` and `groups` to match a deployment)
