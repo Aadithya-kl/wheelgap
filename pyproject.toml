@@ -53,3 +53,4 @@ files = ["src", "scripts/check_projects.py"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+faulthandler_timeout = 120

@@ -13,6 +13,7 @@ jobs:
   test:
     name: test (${{ matrix.os }}, py${{ matrix.python }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -26,7 +27,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      # Bound pytest separately, leaving time for the failure summary before the job timeout.
       - name: pytest
+        timeout-minutes: 7
         shell: bash
         run: |
           set -o pipefail
