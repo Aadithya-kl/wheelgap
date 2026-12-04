@@ -670,8 +670,19 @@ A wheel that would fit but whose release was yanked is named with the reason `ya
 
 `--from-log FILE` reads a failed pip, uv, Poetry or PDM install log (`-` reads stdin), finds the
 packages that failed to build, and checks each one as `--explain --suggest` does: why no wheel fits, and the release
-that has one. The log doesn't say where the install ran, so pass `-p` and `-t` for that machine (or `--dockerfile` for
-a docker build); without them it's an error.
+that has one. When `-p` isn't given, the Python is read from the log: uv's own `Using CPython 3.13.1 interpreter at:`
+line (or a uv-managed Python's `Using CPython 3.12.15`; `+freethreaded` reads as `3.14t`), uv pip's `Using Python
+3.12.3 environment at:` line, or a pip build folder such as `build/lib.linux-x86_64-cpython-313` or
+`build/temp.win-arm64-cpython-313t` (free-threaded `3.13t`). When `-t` isn't given, a macOS or Windows build folder
+(`macosx-14.0-arm64`, `win-amd64`, `win-arm64`, `win32`) gives the platform too; one wheelgap can't map, such as
+macOS `universal2`, needs `-t`. A `linux-*` folder gives only the Python, since it names the kernel's machine with no
+32-bit or libc correction (a 32-bit Raspberry Pi OS on a 64-bit kernel logs `linux-aarch64`, linux/386 on x86_64 and
+Alpine log `linux-x86_64`). Otherwise `-t` is this machine's platform (`linux-x86_64`, `linux-aarch64`, `macos-arm64`,
+`macos-x86_64`, `win-amd64`, `win-arm64`, `win32`; musl when `packaging.tags` says so): that of the Python wheelgap
+runs under, so an x64 Python on Windows ARM reports `win-amd64`. A note says what was assumed (in `--json` as
+[`from_log_notes`](output.md#json), and in `--markdown`); pass `-t` for the install's platform if it ran in a
+container or elsewhere (such as `musl-x86_64` for Alpine, or the 32-bit target), or `--dockerfile` for a docker build.
+If the log names no Python, or more than one, it's an error.
 
 ```bash
 wheelgap --from-log install.log -p 3.13 -t win-arm64

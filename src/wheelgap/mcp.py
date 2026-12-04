@@ -1535,7 +1535,8 @@ def _explain_install_failure(args: dict[str, Any]) -> dict[str, Any]:
             f"build_packages is empty: the server's {off_by} points to another index than PyPI, where a name may be "
             "private and its PyPI namesake another package, so no sdist was read from PyPI"
         )
-    # The CLI requires -p and -t with --from-log; here they're optional, so say what was assumed.
+    # The CLI's --from-log reads a missing -p/-t from the log or this machine; here a missing python or targets is
+    # the server's Python or the default platforms, so say what was assumed.
     defaults = (("the server's Python", pythons), ("the default platforms", platforms))
     if assumed := [what for what, given in defaults if not given]:
         notes.append(

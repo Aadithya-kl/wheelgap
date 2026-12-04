@@ -607,8 +607,10 @@ for which to check next, never used to choose; those come first), and `[]` other
 [Which file is read](inputs.md#which-file-is-read).
 `from_log_notes` (with [`--from-log`](cli.md#from-log) only, `[]` in the usual case) lists each
 failed package checked at its latest release because the log doesn't name its version, one object each: `name`,
-`version` (the release checked), `kind` (`latest`) and the `message` the note on stderr has. `--markdown` adds the same
-message as a `> **Note:**` line.
+`version` (the release checked), `kind` (`latest`) and the `message` the note on stderr has. When `-p` or `-t` wasn't
+given, it starts with one `{"kind": "assumed-target", "message": ...}` object (no `name` or `version`) whose `message`
+is the stderr note saying which Python and platform were checked and where each came from (the log, or this machine).
+`--markdown` adds each message as a `> **Note:**` line.
 `dockerfile_notes` lists what a `--dockerfile` answer leaves out, one object each: the `dockerfile`
 path as given, the `line` it is about (or `null`), a `kind` to match on and the `message` the note on stderr has.
 The kinds: `image-not-read` (`-p` and `-t` stood in for an [image wheelgap can't read](cli.md#dockerfile));

@@ -15,7 +15,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
-import packaging
+import packaging.tags
 from packaging.markers import InvalidMarker, Marker
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.utils import canonicalize_name
@@ -62,7 +62,15 @@ from .dockerfile import (
     read_dockerfile,
 )
 from .github import github_annotations, relative_path, workflow_command
-from .install_log import LATEST_NOTE, failed_builds, log_source, ran_on_pypy, read_log, uv_failed_names
+from .install_log import (
+    LATEST_NOTE,
+    failed_builds,
+    log_install_target,
+    log_source,
+    ran_on_pypy,
+    read_log,
+    uv_failed_names,
+)
 from .junit import write_junit
 from .logsafe import guarded_output, write_command
 from .offline import require_offline, undo_offline
@@ -173,6 +181,62 @@ def version_string() -> str:
         f"wheelgap {__version__} (packaging {packaging.__version__}, "
         f"{platform.python_implementation()} {platform.python_version()}{suffix})"
     )
+
+
+_PLATFORM_TAG_ARCHES = (
+    "x86_64",
+    "aarch64",
+    "arm64",
+    "amd64",
+    "armv7l",
+    "ppc64le",
+    "s390x",
+    "riscv64",
+    "i686",
+)
+
+
+def _arch_from_platform_tag(tag: str) -> str | None:
+    """The architecture at the end of a packaging tag (`linux_x86_64`, `manylinux_2_41_x86_64`)."""
+    for arch in _PLATFORM_TAG_ARCHES:
+        if tag == arch or tag.endswith("_" + arch):
+            return arch
+    return None
+
+
+def running_platform() -> str:
+    """The wheelgap platform this interpreter runs on, e.g. `linux-x86_64`, `musl-aarch64`, `macos-arm64`, `win-amd64`.
+
+    Uses `packaging.tags.platform_tags()` so the result follows the interpreter (32-bit Python on 64-bit Windows is
+    `win32`, musl is `musl-*`), not the native CPU.
+    """
+    tags = list(packaging.tags.platform_tags())
+    musl = any(tag.startswith("musllinux_") for tag in tags)
+    for tag in tags:
+        if tag == "win32":
+            return "win32"
+        if tag.startswith("win_"):
+            name = "win-" + tag.removeprefix("win_")
+            if name in PLATFORMS:
+                return name
+        if tag.startswith("macosx_"):
+            arch = _arch_from_platform_tag(tag)
+            mac = {"arm64": "macos-arm64", "x86_64": "macos-x86_64"}.get(arch) if arch else None
+            if mac is not None:
+                return mac
+        if musl and tag.startswith("musllinux_"):
+            family = "musl"
+        elif not musl and tag.startswith(("linux_", "manylinux_")):
+            family = "linux"
+        else:
+            continue
+        arch = _arch_from_platform_tag(tag)
+        if arch is None:
+            continue
+        name = f"{family}-{arch}"
+        if name in PLATFORMS or name in ALIASES:
+            return ALIASES.get(name, name)
+    raise TargetError(f"can't tell this interpreter's platform ({', '.join(tags[:3]) or sys.platform}); pass -t")
 
 
 def make_parser() -> argparse.ArgumentParser:
@@ -303,7 +367,8 @@ def make_parser() -> argparse.ArgumentParser:
         "--from-log",
         metavar="FILE",
         help="read the packages a failed pip, uv, Poetry or PDM install couldn't build from its log FILE (- for stdin) "
-        "and check them with --explain --suggest; needs -p and -t (or --dockerfile) for where the install ran",
+        "and check them with --explain --suggest; without -p/-t, the Python and platform come from the log "
+        "(or this machine), or pass --dockerfile",
     )
     p.add_argument("--all", action="store_true", help="show every package, not just the ones with gaps")
     p.add_argument("--explain", action="store_true", help="for each gap, list the wheels that were rejected and why")
@@ -1216,7 +1281,7 @@ def report_json(
         report["dockerfile_warnings"] = dockerfile_warnings
     if directory_inputs:  # an input was a directory: the file read from each, and why
         report["directory_inputs"] = directory_inputs
-    if from_log_notes is not None:  # --from-log: a failed package checked at a version the log doesn't name
+    if from_log_notes is not None:  # --from-log: what it assumed, and versions the log doesn't name
         report["from_log_notes"] = from_log_notes
     if lockdown_plan is not None:  # --lockdown: the settings, and what they allow or can't
         report["lockdown"] = lockdown_plan
@@ -2309,12 +2374,6 @@ def _main(argv: list[str], project: Path | None = None) -> int:
         ]
         if given:
             parser.error(f"--from-log checks the packages in the log, so it can't be used with {', '.join(given)}")
-        if not args.dockerfile and not (args.python and args.target):
-            # The log doesn't say where it ran, and the machine wheelgap runs on is often not that one.
-            parser.error(
-                "--from-log needs the Python and platform the install ran on: pass -p and -t, "
-                "such as -p 3.13 -t win-arm64 (or --dockerfile for a docker build)"
-            )
         args.explain = True
         if args.suggest is None:  # --no-suggest still turns it off
             args.suggest = True
@@ -2625,6 +2684,43 @@ def _main(argv: list[str], project: Path | None = None) -> int:
                     f"{pin_short} patch isn't flagged",
                     file=sys.stderr,
                 )
+        from_log_text: str | None = None
+        from_log_assumed: str | None = None  # the note on what --from-log assumed, also in from_log_notes
+        if args.from_log is not None and not args.dockerfile and not (args.python and args.target):
+            from_log_text = read_log(args.from_log)
+            logged = log_install_target(from_log_text, need_python=not args.python, need_platform=not args.target)
+            assumed_python = assumed_platform = None
+            this_machine = False
+            if not args.python:
+                if logged.python is None:
+                    parser.error(
+                        "--from-log needs the Python and platform the install ran on: pass -p and -t, "
+                        "such as -p 3.13 -t win-arm64 (or --dockerfile for a docker build)"
+                    )
+                args.python = [logged.python]
+                assumed_python = f"from the log's {logged.python_from}"
+            if not args.target:
+                if logged.platform is not None:  # a macOS or Windows pip build path, never a Linux one
+                    args.target = [logged.platform]
+                    assumed_platform = f"from the log's {logged.platform_from}"
+                else:
+                    args.target = [running_platform()]
+                    assumed_platform = "this machine's platform"
+                    this_machine = True
+            python_shown = ", ".join(item.strip() for value in args.python for item in value.split(",") if item.strip())
+            platform_shown = ", ".join(
+                item.strip() for value in args.target for item in value.split(",") if item.strip()
+            )
+            py_part = f"Python {python_shown}" + (f" ({assumed_python})" if assumed_python else "")
+            plat_part = platform_shown + (f" ({assumed_platform})" if assumed_platform else "")
+            advice = (
+                "pass -t if the install ran in a container or elsewhere (such as -t musl-x86_64 for Alpine, or the "
+                "32-bit target)"
+                if this_machine
+                else "pass -p and -t if the install ran elsewhere"
+            )
+            from_log_assumed = f"checked {py_part} on {plat_part}; {advice}"
+            print(f"wheelgap: note: {from_log_assumed}", file=sys.stderr)
         glibc_version, musl_version = libc_versions(args, config)
         pythons = (
             args.python
@@ -2716,7 +2812,7 @@ def _main(argv: list[str], project: Path | None = None) -> int:
         else:
             check_index_url()  # WHEELGAP_INDEX_URL only matters for the JSON API
         if args.from_log is not None:
-            log_text = read_log(args.from_log)
+            log_text = from_log_text if from_log_text is not None else read_log(args.from_log)
             failures = failed_builds(log_text, other_index=origin.other_index(index_url) is not None)
             on_pypy = ran_on_pypy(log_text)
             from_uv = uv_failed_names(log_text)  # uv's failed builds follow uv's Requires-Python rule (restored below)
@@ -3253,9 +3349,12 @@ def _main(argv: list[str], project: Path | None = None) -> int:
             file=sys.stderr,
         )
     gaps = [r for r in rows if not r.ok]
-    # --from-log: each failed package checked at its latest release, as the log names no version (also in --json and
-    # --markdown, so a report never shows that version as the log's).
+    # --from-log: the Python and platform assumed without -p or -t, and each failed package checked at its latest
+    # release, as the log names no version (also in --json and --markdown, so a report never shows that version as the
+    # log's).
     from_log_notes: list[dict[str, str]] = []
+    if from_log_assumed is not None:  # printed on stderr before the check
+        from_log_notes.append({"kind": "assumed-target", "message": from_log_assumed})
     if args.from_log is not None:
         multi_py = len({t.python for t in targets}) > 1
         unversioned = {canonicalize_name(name) for name, version in failures if version is None}
