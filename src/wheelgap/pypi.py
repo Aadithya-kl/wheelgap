@@ -1089,6 +1089,21 @@ def _fill_simple_data(pkg: Package, data: dict, python: str | None) -> Package:
             return pkg
         pkg.version, pkg.version_from_index = str(chosen), True
         pkg.files = [e["filename"] for e in live[chosen]]
+        # The releases pip falls back to where the chosen one has no file for a target (#929): the others the range
+        # allows, counting only files whose Requires-Python admits `python`, as pip does when it falls back.
+        ranged = pkg.spec or pkg.prereleases is not None  # resolved per Python; a bare name is resolved once
+        others = {
+            v: names
+            for v, es in live.items()
+            if v != chosen
+            and (names := [e["filename"] for e in es if not ranged or _supports_python(e, python, "requires-python")])
+        }
+        keep_pre = pkg.prereleases is not False  # as in _other_matching_files
+        pkg.older_files = (
+            []
+            if pkg.hashes
+            else [f for v in SpecifierSet(pkg.spec or "").filter(others, prereleases=keep_pre) for f in others[v]]
+        )
     except (ValueError, TypeError, KeyError, AttributeError):  # InvalidVersion is a ValueError
         pkg.error = "unexpected response from the index"
     return pkg
@@ -1162,6 +1177,39 @@ def _newest_matching(
         usable = {v: (t, live) for v, (t, live) in usable.items() if any(_sha256(e) in hashes for e in live)}
     chosen = max(constraint.filter(usable, prereleases=prereleases), default=None)
     return usable[chosen] if chosen is not None else None
+
+
+def _other_matching_files(
+    data: dict,
+    spec: str,
+    python: str | None,
+    exclude_newer: datetime | None,
+    prereleases: bool | None,
+    chosen: str,
+) -> list[str] | None:
+    """The live files (not yanked, uploaded before the cutoff, Requires-Python admitting `python`) of every release
+    other than `chosen` that `spec` allows, as pip filters them: where `chosen` has no file for a target, pip installs
+    the newest of these that has one (#929). None without the release list, so nobody claims there's no fallback."""
+    releases = data.get("releases")
+    if not isinstance(releases, dict):
+        return None
+    constraint = SpecifierSet(spec)
+    usable: dict[Version, list[str]] = {}
+    for text, entries in releases.items():
+        try:
+            version = Version(text)
+            files = _files(entries)
+        except (InvalidVersion, ValueError):
+            continue
+        if text == chosen or not constraint.contains(version, prereleases=True):
+            continue
+        live = [e for e in before_cutoff(files, exclude_newer) if not e.get("yanked") and _supports_python(e, python)]
+        if live:
+            usable[version] = [e["filename"] for e in live]
+    # pip decides on pre-releases among the candidates that fit the target, which this list can't know: keep them
+    # unless the requirement rules them out, since an extra one can only turn `missing` into `unknown`.
+    keep_pre = prereleases is not False
+    return [f for v in constraint.filter(usable, prereleases=keep_pre) for f in usable[v]]
 
 
 def _in_spec(version: str, spec: str) -> bool:
@@ -1381,6 +1429,14 @@ def _fill_json_data(pkg: Package, data: dict, python: str | None, base: str) -> 
                 return pkg
             pkg.version, urls = found
             pkg.version_from_index = True
+            # A hash-pinned range installs only files with a listed hash, which the other releases' files aren't.
+            pkg.older_files = (
+                []
+                if pkg.hashes
+                else _other_matching_files(
+                    data, pkg.spec or "", python, pkg.exclude_newer, pkg.prereleases, pkg.version
+                )
+            )
             filtered = _filter_hashes(pkg, urls)
             if filtered is None:
                 pkg.found_on_pypi = base == DEFAULT_INDEX
@@ -1413,6 +1469,12 @@ def _fill_json_data(pkg: Package, data: dict, python: str | None, base: str) -> 
             info = data.get("info")
             pkg.version = info.get("version") if isinstance(info, dict) else None
             pkg.version_from_index = True
+            if pkg.version is not None and not pkg.hashes:
+                # Resolved once for every Python (_resolve_pythons), so no Python's Requires-Python filter here: a
+                # fallback that only some Pythons can take makes the others `unknown`, never a wrong `missing`.
+                pkg.older_files = _other_matching_files(data, "", None, pkg.exclude_newer, None, pkg.version)
+            elif pkg.hashes:
+                pkg.older_files = []
             filtered = _filter_hashes(pkg, urls)
             if filtered is None:
                 pkg.found_on_pypi = base == DEFAULT_INDEX

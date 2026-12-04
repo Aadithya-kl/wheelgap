@@ -3174,6 +3174,7 @@ def _assert_matches_output_schema(data):
             "gap_wheel",
             "fix",
             "pip_refuses",
+            "unknown_reasons",
         }
         assert isinstance(pkg["name"], str) and pkg["name"]
         assert pkg["version"] is None or isinstance(pkg["version"], str)

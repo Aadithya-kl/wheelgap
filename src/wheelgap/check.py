@@ -232,6 +232,12 @@ def _platform_reason(plat: str, target: Target) -> str:
     return f"{plat} doesn't match {target.platform}"
 
 
+# Why a range's or bare name's newest release shows `unknown` rather than `missing` on a target (#929).
+RANGE_NEWEST_REASON = (
+    "the newest matching release has no file for this target; an older release in the range may install"
+)
+
+
 # --explain's reason for an abi3 wheel on a free-threaded target; --fix names it for a gap with no fix (fix.abi3_only).
 ABI3_ON_FREETHREADED = "abi3 wheels can't be used on free-threaded Python (only abi3t ones can)"
 
@@ -1627,6 +1633,27 @@ def check(sources: list[Source], targets: list[Target]) -> list[Row]:
                     # No file with a listed sha256 fits here, so pip doesn't filter by them (filter_unallowed_hashes)
                     # and checks its pick against the line's sha384/sha512 hashes too, which wheelgap can't match.
                     status = Status.UNKNOWN
+                if (
+                    needed
+                    and status is Status.MISSING
+                    # pip still takes an sdist it can't build here (Pyodide, iOS), so only a release with no file it
+                    # would take at all (no wheel, and no sdist unless --only-binary) lets an older one install.
+                    and not (files and not resolved.only_binary and has_sdist(files))
+                    and (pkg.spec is not None or pkg.version_from_index or resolved.version_from_index)
+                    # ... and only when one of the other releases it allows has a file pip would take here. With none
+                    # (a single release, or the others need another Python), the install fails: that's `missing`.
+                    and (
+                        resolved.older_files is None
+                        or status_for(
+                            resolved.older_files, t, only_binary=resolved.only_binary, no_binary=resolved.no_binary
+                        )
+                        in (Status.WHEEL, Status.SOURCE)
+                    )
+                ):
+                    # A range or a bare name: pip takes the newest release that has a file here, so an older release
+                    # in the range may install where the newest one checked has none (#929).
+                    status = Status.UNKNOWN
+                    row.unknown_reasons[t] = RANGE_NEWEST_REASON
                 if not needed and status not in (Status.WHEEL, Status.NOT_NEEDED) and installed is not None:
                     # No dependency installs it here, but Poetry installs a direct dependency everywhere, and only the
                     # pyproject.toml can say whether it is one. Another version of the name installed here settles it.

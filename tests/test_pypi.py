@@ -1025,3 +1025,74 @@ def test_requirement_hashes_pick_the_release_of_a_range_as_pip_does(fake_pypi, m
     # No release has a listed file: pip downloads its pick of the newest and refuses its hash.
     pkg = pypi.fill(Package("hashpkg", None, spec=">=0.5", origin="requirements.txt", hashes=frozenset({"9" * 64})))
     assert pkg.error == "none of the hashes in requirements.txt matches a file of hashpkg 2.0"
+
+
+@pytest.mark.parametrize("simple", [False, True])
+def test_older_releases_one_python_can_take_dont_split_identical_rows(
+    fake_pypi, fake_simple, capsys, tmp_path, monkeypatch, simple
+):
+    # 1.0 needs Python < 3.13, so the two Pythons' fallbacks differ, but both pick 2.0 with the same files: one row.
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setitem(
+        FAKE_INDEX,
+        "coal",
+        {
+            "1.0": [{"filename": "coal-1.0-py3-none-any.whl", "requires_python": "<3.13"}],
+            "2.0": ["coal-2.0-py3-none-any.whl"],
+        },
+    )
+    args = ["--index-url", "https://private.example/simple"] if simple else []
+    assert main(["coal>=1", "-p", "3.12,3.13", "-t", "linux", "--json", *args]) == 0
+    (row,) = json.loads(capsys.readouterr().out)["packages"]
+    assert row["version"] == "2.0"
+
+
+def test_a_bare_name_falls_back_per_python(fake_pypi, capsys, tmp_path, monkeypatch):
+    # A bare name is resolved once for every Python: 1.0's macOS wheel needs Python >= 3.10, so 3.12 may fall back to
+    # it (unknown), and it must not be filtered out by the first Python, 3.9.
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setitem(
+        FAKE_INDEX,
+        "macback",
+        {
+            "1.0": [{"filename": "macback-1.0-cp312-cp312-macosx_11_0_arm64.whl", "requires_python": ">=3.10"}],
+            "2.0": ["macback-2.0-cp312-cp312-manylinux_2_17_x86_64.whl"],
+        },
+    )
+    main(["macback", "-p", "3.9,3.12", "-t", "macos-arm64", "--json"])
+    (row,) = json.loads(capsys.readouterr().out)["packages"]
+    assert row["results"]["3.12 macos-arm64"] == "unknown"
+
+
+def test_no_binary_has_no_wheel_to_fall_back_to(fake_pypi, capsys, tmp_path, monkeypatch):
+    # With --no-binary nobin, 1.0's Linux wheel isn't a candidate either: pip fails, so it stays missing.
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setitem(
+        FAKE_INDEX,
+        "nobin",
+        {
+            "1.0": ["nobin-1.0-cp313-cp313-manylinux_2_17_x86_64.whl"],
+            "2.0": ["nobin-2.0-cp313-cp313-win_amd64.whl"],
+        },
+    )
+    (tmp_path / "requirements.txt").write_text("--no-binary nobin\nnobin>=1.0\n", encoding="utf-8")
+    main(["requirements.txt", "-p", "3.13", "-t", "linux-x86_64", "--json"])
+    (row,) = json.loads(capsys.readouterr().out)["packages"]
+    assert row["results"]["linux-x86_64"] == "missing"
+
+
+def test_a_pre_release_with_a_file_here_counts_as_a_fallback(fake_pypi, capsys, tmp_path, monkeypatch):
+    # pip takes 1.5b1, the only release with a macOS wheel, since no final release fits there: not `missing`.
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setitem(
+        FAKE_INDEX,
+        "prefall",
+        {
+            "1.0": ["prefall-1.0-cp313-cp313-manylinux_2_17_x86_64.whl"],
+            "1.5b1": ["prefall-1.5b1-cp313-cp313-macosx_11_0_arm64.whl"],
+            "2.0": ["prefall-2.0-cp313-cp313-manylinux_2_17_x86_64.whl"],
+        },
+    )
+    main(["prefall>=1", "-p", "3.13", "-t", "macos-arm64", "--json"])
+    (row,) = json.loads(capsys.readouterr().out)["packages"]
+    assert row["results"]["macos-arm64"] == "unknown"
