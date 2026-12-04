@@ -31,7 +31,7 @@ read `index-url` in `[tool.wheelgap]`, a simple index whose URL has no credentia
 the command line. `list_targets` and `suggest_targets` contact nothing. Like wheelgap the server needs nothing beyond
 `packaging`.
 
-- `check_project` (Unreleased): start here when checking a project folder.
+- `check_project`: start here when checking a project folder.
   Pass only `path`. It finds the same input as the CLI, reports it in
   `directory_inputs`, and discovers Python and platforms from
   `[tool.wheelgap]`, then a single Dockerfile at the project root (its final

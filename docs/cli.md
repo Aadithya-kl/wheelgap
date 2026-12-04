@@ -13,7 +13,7 @@ Flags that take a list (`-p`, `-t`, `--extra`, `--group`, `--only-group`, `--ign
 can be repeated; `-p`, `-t`, `--ignore` and `--advisory` also take comma-separated values. Flags win over
 [`[tool.wheelgap]`](configuration.md).
 
-`wheelgap --help` lists the flags of the version you run. This page describes `main`; flags marked **after 0.17.0**
+`wheelgap --help` lists the flags of the version you run. This page describes `main`; flags marked **after 0.18.0**
 aren't in a release yet.
 
 ## Targets
@@ -102,7 +102,7 @@ With one pinned package (`packaging==25.0`) in `requirements.txt`:
 ```console
 $ wheelgap --dockerfile Dockerfile --dockerfile-inputs -p 3.13 -t linux-x86_64
 wheelgap: note: Dockerfile:4: RUN pip install -r reads requirements.txt
-wheelgap 0.17.0 · requirements.txt (Dockerfile:4) · 1 package · Python 3.13
+wheelgap 0.18.0 · requirements.txt (Dockerfile:4) · 1 package · Python 3.13
 
 ✓ The 1 package has a wheel for 1 target.
 ```

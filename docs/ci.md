@@ -41,7 +41,7 @@ jobs:
         with:
           fetch-depth: 0  # the base branch's lockfile is read from git
           persist-credentials: false
-      - uses: wheelgap/wheelgap@v0.17.0
+      - uses: wheelgap/wheelgap@v0.18.0
         with:
           args: uv.lock -t linux-x86_64,linux-aarch64  # Python from .python-version; no such file? add -p 3.13
           compare-to: base  # fail only on gaps this pull request adds or makes worse
@@ -73,7 +73,7 @@ branch too):
 
 ```yaml
 - uses: actions/checkout@v7
-- uses: wheelgap/wheelgap@v0.17.0
+- uses: wheelgap/wheelgap@v0.18.0
   with:
     args: uv.lock -p 3.13 -t linux-x86_64,linux-aarch64
 ```
@@ -118,7 +118,7 @@ jobs:
         with:
           fetch-depth: 0  # the base branch's lockfile is read from git
           persist-credentials: false
-      - uses: wheelgap/wheelgap@v0.17.0
+      - uses: wheelgap/wheelgap@v0.18.0
         with:
           args: uv.lock -t linux-x86_64,linux-aarch64,musl-aarch64  # Python from .python-version; no such file? add -p 3.13
           compare-to: base
@@ -184,7 +184,7 @@ summary for the comparison, and can comment on the pull request.
 - uses: actions/checkout@v7
   with:
     fetch-depth: 0  # so git can read the base branch's lockfile
-- uses: wheelgap/wheelgap@v0.17.0
+- uses: wheelgap/wheelgap@v0.18.0
   with:
     args: diff origin/${{ github.base_ref }}:uv.lock uv.lock -p 3.13 -t linux-x86_64,linux-aarch64
     summary: "false"
@@ -211,7 +211,7 @@ jobs:
         with:
           fetch-depth: 0  # the base branch's lockfile is read from git
           persist-credentials: false
-      - uses: wheelgap/wheelgap@v0.17.0
+      - uses: wheelgap/wheelgap@v0.18.0
         with:
           args: uv.lock -t linux-x86_64,linux-aarch64,win-arm64  # or: uv.lock --dockerfile Dockerfile
           compare-to: base
@@ -342,7 +342,7 @@ Put [`--fix`](cli.md#fix) in `args` to see which gaps a wheel on wheelgap's
 
 ```yaml
 - uses: actions/checkout@v7
-- uses: wheelgap/wheelgap@v0.17.0
+- uses: wheelgap/wheelgap@v0.18.0
   with:
     args: uv.lock -p 3.14 -t win-arm64 --fix
 ```
@@ -372,7 +372,7 @@ Markdown report to the summary page:
 ```yaml
 - run: |
     set -o pipefail
-    pipx run --spec wheelgap==0.17.0 wheelgap uv.lock -p 3.13 -t linux-x86_64,linux-aarch64 --markdown | tee -a "$GITHUB_STEP_SUMMARY"
+    pipx run --spec wheelgap==0.18.0 wheelgap uv.lock -p 3.13 -t linux-x86_64,linux-aarch64 --markdown | tee -a "$GITHUB_STEP_SUMMARY"
 ```
 
 ## pre-commit
@@ -380,7 +380,7 @@ Markdown report to the summary page:
 ```yaml
 repos:
   - repo: https://github.com/wheelgap/wheelgap
-    rev: v0.17.0
+    rev: v0.18.0
     hooks:
       - id: wheelgap
 ```
@@ -432,7 +432,7 @@ wheelgap:
         - uv.lock
         - pyproject.toml
   script:
-    - uvx wheelgap@0.17.0 uv.lock -p 3.13 -t linux-x86_64,linux-aarch64 --junit wheelgap-junit.xml
+    - uvx wheelgap@0.18.0 uv.lock -p 3.13 -t linux-x86_64,linux-aarch64 --junit wheelgap-junit.xml
   artifacts:
     when: always
     reports:
@@ -481,7 +481,7 @@ Windows on ARM wheels that every release since 46.0.0 had:
 ```yaml
 - name: Build
   run: uv build
-- uses: wheelgap/wheelgap@v0.17.0
+- uses: wheelgap/wheelgap@v0.18.0
   with:
     dist: dist
     args: -p 3.13 -t win-arm64,linux-aarch64,musl-aarch64

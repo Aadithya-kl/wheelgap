@@ -28,11 +28,11 @@ To stop every other package from building, add these keys to the [tool.uv] table
 ...
 ```
 
-That's a real 431-package lock, and on Python 3.13 and those four platforms only 2 of its packages need to build. With `--fix`, wheelgap says how to close each gap: first the upgrade to an official release that has the wheel, with the command for your lockfile; then, only where you can't upgrade, an unofficial wheel from wheelgap's [gap wheel index](https://wheelgap.github.io/wheels/). Seeing `Failed building wheel` on Alpine or ARM? [Start here](https://wheelgap.github.io/wheelgap/failed-building-wheel/).
+That's pydantic-ai's 438-package lock (4 Dec 2026), and on Python 3.13 and those four platforms only 2 of its packages need to build. With `--fix`, wheelgap says how to close each gap: first the upgrade to an official release that has the wheel, with the command for your lockfile; then, only where you can't upgrade, an unofficial wheel from wheelgap's [gap wheel index](https://wheelgap.github.io/wheels/). Seeing `Failed building wheel` on Alpine or ARM? [Start here](https://wheelgap.github.io/wheelgap/failed-building-wheel/).
 
 ```console
 $ uvx wheelgap@latest requirements.txt -p 3.15 -t linux-x86_64,win-amd64 --fix
-wheelgap 0.17.0 · requirements.txt · 3 packages · Python 3.15
+wheelgap 0.18.0 · requirements.txt · 3 packages · Python 3.15
 
 package     version  linux-x86_64  win-amd64
 markupsafe  3.0.2    ● source      ● source
@@ -223,7 +223,7 @@ jobs:
         with:
           fetch-depth: 0  # the base branch's lockfile is read from git
           persist-credentials: false
-      - uses: wheelgap/wheelgap@v0.17.0
+      - uses: wheelgap/wheelgap@v0.18.0
         with:
           args: uv.lock -t linux-x86_64,linux-aarch64  # Python from .python-version; no such file? add -p 3.13
           compare-to: base  # fail only on gaps this pull request adds or makes worse
@@ -241,7 +241,7 @@ To check the whole lockfile instead, leave out `compare-to` and `comment` (and a
 ```yaml
 repos:
   - repo: https://github.com/wheelgap/wheelgap
-    rev: v0.17.0
+    rev: v0.18.0
     hooks:
       - id: wheelgap
 ```

@@ -1,6 +1,6 @@
 {
   "name": "wheelgap",
-  "version": "0.17.0",
+  "version": "0.18.0",
   "description": "Check whether a Python project's dependencies have prebuilt wheels for the platforms it ships to, with wheelgap.",
   "author": {
     "name": "wheelgap",
