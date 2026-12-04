@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `wheelgap lockdown` no longer names `--fix` in its notes, a flag it turns on itself: they say `lockdown`, and the "no wheel on the gap wheel list fills these gaps" note isn't printed under it, since the plan already gives each package's way out. `--json` is unchanged (#930, thanks [@omarelshamy25x](https://github.com/omarelshamy25x))
 - Add a read-only MCP `check_project` tool to discover a project's input and deployment targets before checking wheels and suggesting fixes; return no verdict when targets cannot be determined. (#919, thanks [@AdityaSreevatsaK](https://github.com/AdityaSreevatsaK))
 - Docs: a copy-paste block for your project's `AGENTS.md` makes any coding agent (Codex, Copilot's coding agent, Cursor, Jules, Amp) check wheels with wheelgap before it changes dependencies, the Python version or a Dockerfile's base image, with the targets from `[tool.wheelgap]` ([AI coding agents](https://wheelgap.github.io/wheelgap/agents/#for-your-projects-agentsmd)) (#918, thanks [@200msEthan](https://github.com/200msEthan))
 - `--lockdown-format env` (or `dockerfile`) prints the `wheelgap lockdown` plan as uv's environment variables (`UV_NO_BUILD=1` and a space-separated `UV_NO_BINARY_PACKAGE`, quoted only in the Dockerfile form) for a CI job or a Dockerfile instead of settings-file lines, with the form in `--json`'s `lockdown.format`; a requirements file is refused since pip's `PIP_ONLY_BINARY` / `PIP_NO_BINARY` order hasn't been checked (#927, thanks [@Franky100-pig](https://github.com/Franky100-pig))
