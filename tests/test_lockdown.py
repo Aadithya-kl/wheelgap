@@ -9,7 +9,7 @@ import pytest
 from conftest import FAKE_INDEX
 from test_cli import _assert_matches_output_schema, run
 
-from wheelgap import lockdown
+from wheelgap import fix, lockdown
 from wheelgap.check import Row, Status
 from wheelgap.sources import Package, Source
 from wheelgap.targets import build_targets
@@ -354,6 +354,17 @@ def test_with_the_settings_in_the_check_is_a_gate(capsys, tmp_path):
     # And --lockdown won't plan over settings that are already there.
     code, _, err = run(capsys, "lockdown", lock, *LINUX_WIN, "--offline")
     assert code == 2 and "pyproject.toml sets no-build, no-binary-package" in err
+
+
+def test_a_held_upgrade_names_the_packages_upgraded_with_it():
+    # #687: a uv.lock gap held back by parentpkg is upgraded with it, so the way out says so, as --fix's command does.
+    target = build_targets(["3.13"], ["win-arm64"])[0]
+    child = Package("childpkg", "1.0")
+    row = Row(child, {target: Status.SOURCE})
+    source = Source("uv.lock", [child], kind="uv")
+    held = fix.Cell(row, target, source, fix.UPGRADE, version="2.0", held=(("parentpkg", "childpkg==1.0"),))
+    assert lockdown._fix_text([held], False) == "upgrade to 2.0 with parentpkg"
+    assert lockdown._fix_text([fix.Cell(row, target, source, fix.UPGRADE, version="2.0")], False) == "upgrade to 2.0"
 
 
 @pytest.mark.parametrize(

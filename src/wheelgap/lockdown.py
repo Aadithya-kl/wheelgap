@@ -278,6 +278,8 @@ def _fix_text(cells: list[fix.Cell], multi_py: bool) -> str:
     for c in cells:
         if c.kind == fix.UPGRADE:
             what = f"upgrade to {c.version}"
+            if c.held:  # #687: a uv.lock gap held back by packages that are upgraded with it
+                what += f" with {', '.join(dict.fromkeys(p for p, _ in c.held))}"
         elif c.kind == fix.GAP_WHEEL:
             what = "a gap wheel (unofficial) from wheelgap's index"
         else:
