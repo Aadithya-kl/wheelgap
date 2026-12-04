@@ -860,13 +860,21 @@ Following the usual output, say how to fix each gap cell (a package on a target,
    declares no `dependency-metadata`; uv resolves as it does by default (no `resolution` but `highest`, no
    `fork-strategy` but `requires-python`, and no `prerelease = "allow"`, in the lock's `[options]` or the project's
    `[tool.uv]` or `uv.toml`, and no specifier asking for a pre-release of it); every other locked package that
-   requires the gap package, on any platform, could be read and lets VERSION in; and the release of it uv would
-   pick, looked up on pypi.org (its newest final, non-yanked release uploaded before any `exclude-newer` for it that
-   every specifier on it allows, bounds such as `<3` included, on every platform, as uv applies them), lets
-   VERSION in under every marker and extra, admits both the lowest Python the lock covers (otherwise uv forks the
-   lock by Python, which wheelgap doesn't follow) and the target's Python, keeps a wheel on every target the locked
-   release has one on, and accepts the locked release of every other package it requires. The check that the gap
-   package reached VERSION is still what proves it, since wheelgap doesn't resolve), the new pins for a requirements file, in the file whose line pins the package (a `-r` include's own file;
+   requires the gap package, on any platform, could be read; the release of it uv would pick, looked up on pypi.org
+   (its newest final, non-yanked release uploaded before any `exclude-newer` for it that every specifier on it
+   allows, bounds such as `<3` included, on every platform, as uv applies them), admits both the lowest Python the
+   lock covers (otherwise uv forks the lock by Python, which wheelgap doesn't follow) and the target's Python, keeps
+   a wheel on every target the locked release has one on, and accepts the locked release of every other package it
+   requires; and the release of the gap package uv then lands on (picked the same way, under that release's
+   requirement on it, the project's and every other locked package's, passing over a release whose own
+   requirements leave out the locked release of a package the command doesn't move, as uv does) is newer than the
+   locked one, has the wheel for the target and keeps every wheel the locked one has. A bound from a package locked
+   from an index may move with it, so the release is picked with and without such bounds, both must pass, and the
+   lower one is named. VERSION is then that release, not the nearest one with the wheel: `pydantic` pins
+   `pydantic-core` exactly, so its newest release moves `pydantic-core` to that pin; and since uv upgrades the gap
+   package once for every target, its other upgrade lines name that release too (where it has their wheel; else
+   the hold stays). The check that the gap package
+   reached VERSION is still what proves it, since wheelgap doesn't resolve), the new pins for a requirements file, in the file whose line pins the package (a `-r` include's own file;
    for one that pins hashes, `pip-compile --upgrade-package NAME==VERSION` or `uv pip compile --upgrade-package
    NAME==VERSION` to regenerate it), `poetry update NAME` or
    `pdm update NAME` for those locks (they stay within `pyproject.toml`'s constraints, so check the release they pick),
@@ -893,10 +901,10 @@ Following the usual output, say how to fix each gap cell (a package on a target,
    PyPI, something pins it, a locked package that requires it couldn't be read, a bound on it sits under a marker
    that names an extra or a Python version not every Python of the lock meets, the project declares
    `dependency-metadata`, a `resolution`, `fork-strategy` or `prerelease` setting isn't uv's default, a specifier
-   asks for a pre-release of it, another locked package that requires the gap package couldn't be read or
-   leaves the newer release out, the release of it uv would pick doesn't let the newer one in (or its
-   `Requires-Python` leaves out the lock's lowest Python or the target's, it drops a wheel the locked release has,
-   or it needs a release of another package other than the locked one), or its releases weren't looked up on
+   asks for a pre-release of it, another locked package that requires the gap package couldn't be read, the
+   release of it uv would pick leaves out the lock's lowest Python or the target's, drops a wheel the locked release
+   has, or needs a release of another package other than the locked one, the release of the gap package uv would
+   then land on has no wheel for the target or drops one the locked release has, or its releases weren't looked up on
    pypi.org (offline or with no lookups, `--index-url` or a mirror other than PyPI, a name kept private, a failed
    fetch, or the lookups out of time); a
    dependency that only a `-c` constraint or `exclude-newer` holds back gets the upgrade, with that to change, and

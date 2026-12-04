@@ -2858,6 +2858,21 @@ def parent_on_pypi(monkeypatch, meta, *requires, releases=None):
         releases or {"1.0": [on_pypi(PARENT_WHEEL)], "2.0": [on_pypi(PARENT_NEW_WHEEL)]},
     )
     meta.files[PARENT_NEW_WHEEL + ".metadata"] = metadata(*(requires or ("childpkg>=1",)), version="2.0")
+    child_on_pypi(monkeypatch, meta)
+
+
+def child_on_pypi(monkeypatch, meta):
+    """childpkg's releases (as FAKE_INDEX has them) on PyPI's file host, each wheel's METADATA requiring nothing unless
+    the test set one: #914 reads the requirements of the release childpkg lands on."""
+    child = {
+        v: [on_pypi(f) if isinstance(f, str) else f for f in files]
+        for v, files in FAKE_INDEX.get("childpkg", {}).items()
+    }
+    monkeypatch.setitem(FAKE_INDEX, "childpkg", child)
+    for v, files in child.items():
+        for f in files:
+            if f["filename"].endswith(".whl"):
+                meta.files.setdefault(f["filename"] + ".metadata", metadata(name="childpkg", version=v))
 
 
 def test_fix_uv_lock_held_back_by_locked_parent(capsys, fake_pypi, meta, gap_wheels, tmp_path, monkeypatch):
@@ -3451,6 +3466,7 @@ def test_fix_uv_lock_held_back_parent_new_release_loses_a_wheel(
     wheels = f'[{{ url = "{PYPI_FILES}/{old_win}" }}, {{ url = "{PYPI_FILES}/{old_musl}" }}]'
     (tmp_path / "uv.lock").write_text(held_lock(app_requires=None, parent_wheels=wheels), encoding="utf-8")
     targets = ("-p", "3.13", "-t", "win-arm64,musl-x86_64", "--fix")
+    child_on_pypi(monkeypatch, meta)
     for new, held in (([new_win], True), ([new_win, new_musl], False)):
         releases = {"1.0": [on_pypi(old_win), on_pypi(old_musl)], "2.0": [on_pypi(w) for w in new]}
         monkeypatch.setitem(FAKE_INDEX, "parentpkg", releases)
@@ -3843,3 +3859,212 @@ def test_fix_uv_lock_held_back_parent_project_bound_under_a_marker(
     _, out, _ = run(capsys, str(tmp_path / "uv.lock"), "-p", "3.13", "-t", "win-arm64", "--fix")
     assert (HELD_WIN in out) is held
     assert ("--upgrade-package parentpkg" in out) is not held
+
+
+def _child_wheels(version, *platforms):
+    return [f"childpkg-{version}-cp313-cp313-{p}.whl" for p in platforms] + [f"childpkg-{version}.tar.gz"]
+
+
+@pytest.mark.parametrize(
+    "requires,landing",
+    [
+        # pydantic-style: parentpkg 2.0 pins childpkg==3.0, past the nearest release with the wheel (2.0): uv lands on
+        # 3.0, so that's the release the advice names
+        (("childpkg==3.0",), "3.0"),
+        # a range: uv takes the newest release it allows
+        (("childpkg>=1",), "3.0"),
+        (("childpkg>=1,<2.5",), "2.0"),
+        # pinned to a release without the wheel, or a range whose newest release has none: the hold stays
+        (("childpkg==2.5",), None),
+        (("childpkg>=1,<2.9",), None),
+    ],
+)
+def test_fix_uv_lock_held_back_parent_lands_where_its_requirement_takes_it(
+    capsys, fake_pypi, meta, gap_wheels, tmp_path, monkeypatch, requires, landing
+):
+    # #914: childpkg 2.0 and 3.0 have the win-arm64 wheel, 2.5 has only an sdist. The release the upgrade claims is
+    # the one uv lands on under parentpkg 2.0's requirement, not the nearest one with the wheel.
+    releases = {
+        "1.0": ["childpkg-1.0.tar.gz"],
+        "2.0": _child_wheels("2.0", "win_arm64"),
+        "2.5": ["childpkg-2.5.tar.gz"],
+        "3.0": _child_wheels("3.0", "win_arm64"),
+    }
+    monkeypatch.setitem(FAKE_INDEX, "childpkg", releases)
+    meta.files[PARENT_WHEEL + ".metadata"] = metadata("childpkg==1.0")
+    parent_on_pypi(monkeypatch, meta, *requires)
+    (tmp_path / "uv.lock").write_text(held_lock(app_requires=None), encoding="utf-8")
+    args = (str(tmp_path / "uv.lock"), "-p", "3.13", "-t", "win-arm64", "--fix")
+    _, out, _ = run(capsys, *args)
+    held = landing is None
+    assert ("rules out the newer release with a wheel for win-arm64 (its 2.0 has the wheel" in out) is held
+    assert ("uv lock --upgrade-package childpkg --upgrade-package parentpkg" in out) is not held
+    if held:
+        return
+    assert (
+        f"childpkg 1.0 -> {landing}: win-arm64 (parentpkg requires childpkg==1.0, so upgrade parentpkg with it)" in out
+    )
+    assert f"so check that it's at least childpkg=={landing}, then run wheelgap again" in out
+    _, data, _ = gap_wheels_json(capsys, *args)
+    cell = next(p for p in data["packages"] if p["name"] == "childpkg")["fix"]["win-arm64"]
+    assert cell["kind"] == "upgrade" and cell["version"] == landing
+    (step,) = data["fix_commands"]
+    assert step["expect"] == [{"package": "childpkg", "at_least": landing, "targets": ["win-arm64"]}]
+
+
+def test_fix_uv_lock_held_back_parent_landing_bounded_by_the_project(
+    capsys, fake_pypi, meta, gap_wheels, tmp_path, monkeypatch
+):
+    # #914: parentpkg 2.0 allows any childpkg, but the project caps it <3: uv lands on 2.0.
+    releases = {
+        "1.0": ["childpkg-1.0.tar.gz"],
+        "2.0": _child_wheels("2.0", "win_arm64"),
+        "3.0": ["childpkg-3.0.tar.gz"],
+    }
+    monkeypatch.setitem(FAKE_INDEX, "childpkg", releases)
+    meta.files[PARENT_WHEEL + ".metadata"] = metadata("childpkg==1.0")
+    parent_on_pypi(monkeypatch, meta, "childpkg>=1")
+    app_requires = '[{ name = "parentpkg" }, { name = "childpkg", specifier = "<3" }]'
+    lock = held_lock(app_deps='[{ name = "childpkg" }, { name = "parentpkg" }]', app_requires=app_requires)
+    (tmp_path / "uv.lock").write_text(lock, encoding="utf-8")
+    _, out, _ = run(capsys, str(tmp_path / "uv.lock"), "-p", "3.13", "-t", "win-arm64", "--fix")
+    assert "childpkg 1.0 -> 2.0: win-arm64" in out
+    assert "so check that it's at least childpkg==2.0" in out
+
+
+@pytest.mark.parametrize("pin,held", [("childpkg==3.0", True), ("childpkg==2.0", False)])
+def test_fix_uv_lock_held_back_parent_landing_loses_a_wheel(
+    capsys, fake_pypi, meta, gap_wheels, tmp_path, monkeypatch, pin, held
+):
+    # #914: locked childpkg 1.0 has a musl wheel; parentpkg 2.0 pins 3.0, which has none: upgrading would trade the
+    # win-arm64 gap for one on musl-x86_64, so the hold stays.
+    releases = {
+        "1.0": _child_wheels("1.0", "musllinux_1_2_x86_64"),
+        "2.0": _child_wheels("2.0", "win_arm64", "musllinux_1_2_x86_64"),
+        "3.0": _child_wheels("3.0", "win_arm64"),
+    }
+    monkeypatch.setitem(FAKE_INDEX, "childpkg", releases)
+    meta.files[PARENT_WHEEL + ".metadata"] = metadata("childpkg==1.0")
+    musl = f'wheels = [{{ url = "{PYPI_FILES}/childpkg-1.0-cp313-cp313-musllinux_1_2_x86_64.whl" }}]\n'
+    (tmp_path / "uv.lock").write_text(held_lock(app_requires=None, tail=musl), encoding="utf-8")
+    parent_on_pypi(monkeypatch, meta, pin)
+    _, out, _ = run(capsys, str(tmp_path / "uv.lock"), "-p", "3.13", "-t", "win-arm64,musl-x86_64", "--fix")
+    assert (HELD_WIN in out) is held
+    assert ("--upgrade-package parentpkg" in out) is not held
+
+
+@pytest.mark.parametrize(
+    "releases,landing",
+    [
+        # childpkg 2.0 needs otherpkg>=2, but the project pins otherpkg==1.0 and the command doesn't move it: uv takes
+        # the newest release that doesn't need it, 1.5
+        ({"1.5": _child_wheels("1.5", "win_arm64"), "2.0": _child_wheels("2.0", "win_arm64")}, "1.5"),
+        # ... which has no wheel: the hold stays
+        ({"1.5": ["childpkg-1.5.tar.gz"], "2.0": _child_wheels("2.0", "win_arm64")}, None),
+    ],
+)
+def test_fix_uv_lock_held_back_parent_landing_steps_down_past_its_own_requirements(
+    capsys, fake_pypi, meta, gap_wheels, tmp_path, monkeypatch, releases, landing
+):
+    monkeypatch.setitem(FAKE_INDEX, "childpkg", {"1.0": ["childpkg-1.0.tar.gz"], **releases})
+    meta.files[PARENT_WHEEL + ".metadata"] = metadata("childpkg==1.0")
+    meta.files["childpkg-2.0-cp313-cp313-win_arm64.whl.metadata"] = metadata(
+        "otherpkg>=2", name="childpkg", version="2.0"
+    )
+    parent_on_pypi(monkeypatch, meta, "childpkg>=1")
+    otherpkg = (
+        '\n[[package]]\nname = "otherpkg"\nversion = "1.0"\nsource = { registry = "https://pypi.org/simple" }\n'
+        f'wheels = [{{ url = "{PYPI_FILES}/otherpkg-1.0-py3-none-any.whl" }}]\n'
+    )
+    lock = held_lock(
+        app_deps='[{ name = "otherpkg" }, { name = "parentpkg" }]',
+        app_requires='[{ name = "otherpkg", specifier = "==1.0" }, { name = "parentpkg" }]',
+        tail=otherpkg,
+    )
+    (tmp_path / "uv.lock").write_text(lock, encoding="utf-8")
+    _, out, _ = run(capsys, str(tmp_path / "uv.lock"), "-p", "3.13", "-t", "win-arm64", "--fix")
+    assert "childpkg 1.0 -> 2.0" not in out
+    assert (HELD_WIN in out) is (landing is None)
+    if landing is not None:
+        assert f"childpkg 1.0 -> {landing}: win-arm64" in out
+        assert f"so check that it's at least childpkg=={landing}" in out
+
+
+def test_fix_uv_lock_held_back_parent_landing_never_a_downgrade(
+    capsys, fake_pypi, meta, gap_wheels, tmp_path, monkeypatch
+):
+    # #914: parentpkg 2.0 requires childpkg<1.0, and 0.9 has the wheel: that's a downgrade, not an upgrade.
+    releases = {"0.9": _child_wheels("0.9", "win_arm64"), "1.0": ["childpkg-1.0.tar.gz"], **CHILD_RELEASES}
+    monkeypatch.setitem(FAKE_INDEX, "childpkg", releases)
+    meta.files[PARENT_WHEEL + ".metadata"] = metadata("childpkg==1.0")
+    parent_on_pypi(monkeypatch, meta, "childpkg<1.0")
+    (tmp_path / "uv.lock").write_text(held_lock(app_requires=None), encoding="utf-8")
+    _, out, _ = run(capsys, str(tmp_path / "uv.lock"), "-p", "3.13", "-t", "win-arm64", "--fix")
+    assert "childpkg 1.0 -> 0.9" not in out
+    assert HELD_WIN in out
+
+
+@pytest.mark.parametrize(
+    "newest,landing",
+    [
+        # qpkg (from PyPI) is locked requiring childpkg<3. uv may move qpkg too, so both picks must pass: 2.0 with its
+        # bound, 3.0 without; the lower is named
+        (_child_wheels("3.0", "win_arm64"), "2.0"),
+        (["childpkg-3.0.tar.gz"], None),  # without the bound uv may land on 3.0, which has no wheel
+    ],
+)
+def test_fix_uv_lock_held_back_parent_landing_with_and_without_a_registry_dependents_bound(
+    capsys, fake_pypi, meta, gap_wheels, tmp_path, monkeypatch, newest, landing
+):
+    releases = {"1.0": ["childpkg-1.0.tar.gz"], "2.0": _child_wheels("2.0", "win_arm64"), "3.0": newest}
+    monkeypatch.setitem(FAKE_INDEX, "childpkg", releases)
+    meta.files[PARENT_WHEEL + ".metadata"] = metadata("childpkg==1.0")
+    meta.files["qpkg-1.0-py3-none-any.whl.metadata"] = metadata("childpkg<3", name="qpkg")
+    parent_on_pypi(monkeypatch, meta, "childpkg>=1")
+    qpkg = (
+        '\n[[package]]\nname = "qpkg"\nversion = "1.0"\nsource = { registry = "https://pypi.org/simple" }\n'
+        'dependencies = [{ name = "childpkg" }]\n'
+        f'wheels = [{{ url = "{PYPI_FILES}/qpkg-1.0-py3-none-any.whl" }}]\n'
+    )
+    lock = held_lock(app_deps='[{ name = "parentpkg" }, { name = "qpkg" }]', app_requires=None, tail=qpkg)
+    (tmp_path / "uv.lock").write_text(lock, encoding="utf-8")
+    _, out, _ = run(capsys, str(tmp_path / "uv.lock"), "-p", "3.13", "-t", "win-arm64", "--fix")
+    assert (HELD_WIN in out) is (landing is None)
+    if landing is not None:
+        assert f"childpkg 1.0 -> {landing}: win-arm64" in out
+        assert f"so check that it's at least childpkg=={landing}" in out
+
+
+@pytest.mark.parametrize("newest_has_313", [True, False])
+def test_fix_uv_lock_held_back_on_one_python_lands_for_all(
+    capsys, fake_pypi, meta, gap_wheels, tmp_path, monkeypatch, newest_has_313
+):
+    # #914: parentpkg 1.0 pins childpkg==1.0 on Python 3.14 only. On 3.13 the nearest release with the wheel is 2.0; on
+    # 3.14 the upgrade goes through parentpkg 2.0, which lands childpkg on 3.0. uv upgrades childpkg once for both, so
+    # when 3.0 has the 3.13 wheel both cells name 3.0 in one command; when it hasn't, the 3.14 cell stays held.
+    tags = ("cp313-cp313-win_arm64", "cp314-cp314-win_arm64") if newest_has_313 else ("cp314-cp314-win_arm64",)
+    releases = {
+        "1.0": ["childpkg-1.0.tar.gz"],
+        "2.0": ["childpkg-2.0-cp313-cp313-win_arm64.whl", "childpkg-2.0.tar.gz"],
+        "3.0": [f"childpkg-3.0-{t}.whl" for t in tags] + ["childpkg-3.0.tar.gz"],
+    }
+    monkeypatch.setitem(FAKE_INDEX, "childpkg", releases)
+    meta.files[PARENT_WHEEL + ".metadata"] = metadata('childpkg==1.0; python_version >= "3.14"')
+    parent_on_pypi(monkeypatch, meta, "childpkg>=1")
+    (tmp_path / "uv.lock").write_text(held_lock(app_requires=None), encoding="utf-8")
+    args = (str(tmp_path / "uv.lock"), "-p", "3.13", "-p", "3.14", "-t", "win-arm64", "--fix")
+    _, out, _ = run(capsys, *args)
+    assert "No one release" not in out
+    _, data, _ = gap_wheels_json(capsys, *args)
+    fixes = next(p for p in data["packages"] if p["name"] == "childpkg")["fix"]
+    (step,) = data["fix_commands"]
+    if newest_has_313:
+        assert fixes["3.13 win-arm64"]["version"] == fixes["3.14 win-arm64"]["version"] == "3.0"
+        assert step["command"] == ["uv", "lock", "--upgrade-package", "childpkg", "--upgrade-package", "parentpkg"]
+        assert step["expect"] == [
+            {"package": "childpkg", "at_least": "3.0", "targets": ["3.13 win-arm64", "3.14 win-arm64"]}
+        ]
+    else:
+        assert fixes["3.13 win-arm64"]["version"] == "2.0"
+        assert fixes["3.14 win-arm64"]["kind"] == "none" and fixes["3.14 win-arm64"]["reason"] == "held_back"
+        assert step["command"] == ["uv", "lock", "--upgrade-package", "childpkg"]

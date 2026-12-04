@@ -546,9 +546,9 @@ values have `kind` and that kind's keys:
 - `"gap_wheel"`: `wheel`, `url`, `sha256` and `unofficial: true`;
 - `"none"`: `reason` (`no_newer_release`, `loses_wheel`, `uv_may_fork`, `not_looked_up`, `no_binary` or, with
   `--deps` or for a `uv.lock`, `held_back`: another package in the resolved tree or the lock requires a range that rules out the newer release
-  with the wheel; for a `uv.lock`, only when that package can't be upgraded with it, or no release of it that uv
-  would pick lets the newer one in, as [`--fix`](cli.md#fix) describes; otherwise the fix is an `upgrade` whose `how`
-  names both), `abi3_only` and `build_packages` (`null`, or with [`--build-info`](#build-info) the distro
+  with the wheel; for a `uv.lock`, only when that package can't be upgraded with it, or the release of the gap
+  package uv would land on with it has no wheel there, as [`--fix`](cli.md#fix) describes; otherwise the fix is an
+  `upgrade` to that release, whose `how` names both), `abi3_only` and `build_packages` (`null`, or with [`--build-info`](#build-info) the distro
   packages to build it from source: `distro`, `command`, `packages`, `needs` and `distro_python`). With
   `loses_wheel` or `uv_may_fork`, also what the text's line says: `drops` (`null`, or the nearest newer release with
   the wheel, `version`, and the `targets` it has no wheel for that the checked release has one for), `blocked`
