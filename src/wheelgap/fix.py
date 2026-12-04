@@ -835,16 +835,39 @@ def _uv_lock_options(command: str) -> str | None:
     return "".join(f" {w}" for w in kept)
 
 
+@dataclass
+class _Advice:
+    """The text and exact, optional machine-readable steps from the same decision."""
+
+    lines: list[str]
+    command: list[str] | None = None
+    cwd: str | None = None
+    edits: tuple[Edit, ...] = ()
+    then: list[list[str]] = field(default_factory=list)
+    reason: str | None = None
+
+
 def how(source: Source, cells: list[Cell], code: Callable[[str], str] = _plain) -> list[str]:
-    """What to run or change to move `source`'s packages to the releases of these upgrade cells, one line each; first,
-    for releases uploaded after uv's exclude-newer, what to move it past (#822)."""
+    """What to run or change to move the packages to the releases of these upgrade cells."""
+    return _advice(source, cells, code).lines
+
+
+def _advice(source: Source, cells: list[Cell], code: Callable[[str], str] = _plain) -> _Advice:
     first = _cutoff_lines(cells, code)
     edits = [c for c in cells if not _no_edit(c)]
     # A -c constraint that leaves the release out holds it back whatever the line says: relax it first.
     relax = _relax_lines([c for c in cells if _no_edit(c) or _blocking(c, "constraint")], code)
     if not (first or relax or edits):  # a --deps dependency nothing seen holds back: pin it in the input
         edits = cells
-    return first + relax + (_how(source, edits, code) if edits else [])
+    plan = _how(source, edits, code) if edits else _Advice([])
+    if first or relax:
+        return _Advice(
+            first + relax + plan.lines,
+            reason="The cutoff or a constraint must be changed before an exact command can be given.",
+        )
+    if len(edits) != len(cells):
+        return _Advice(plan.lines, reason="Some dependencies have no exact edit or command of their own.")
+    return plan
 
 
 def _no_edit(c: Cell) -> bool:
@@ -1111,15 +1134,52 @@ def _cutoff_lines(cells: list[Cell], code: Callable[[str], str]) -> list[str]:
     ]
 
 
-def _how(source: Source, cells: list[Cell], code: Callable[[str], str] = _plain) -> list[str]:
+def _uv_blocked(source: Source, cells: list[Cell]) -> str | None:
+    """Why no uv lock command fits a uv.lock source, though the text names one: None when one does."""
+    if source.uv_script is None and source.path is not None and source.path.name != "uv.lock":
+        return f"uv lock updates the uv.lock in this folder, not {source.path.name}."
+    overridden = list(
+        dict.fromkeys(c.row.package.name for c in cells if _uv_entries(source, c.row.package.key) is None)
+    )
+    if overridden:
+        return (
+            f"The lock's [manifest] overrides name {', '.join(overridden)}, and uv lock can't move past an override: "
+            "change the override first."
+        )
+    return None
+
+
+def _how(source: Source, cells: list[Cell], code: Callable[[str], str] = _plain) -> _Advice:
     pins = _pins(cells)
     options = " ".join(f"--upgrade-package {p}" for p in pins)
     label = code(source.shown)
     kind = source.kind
+    names = list(dict.fromkeys(c.row.package.name for c in cells))
+    bare_args = [arg for name in names for arg in ("--upgrade-package", name)]
+    cwd = str(source.path.parent.absolute()) if source.path is not None else None
+    blocked = _uv_blocked(source, cells) if kind == "uv" else None
+
+    def exact(
+        lines: list[str],
+        command: list[str],
+        cwd: str | None,
+        changes: tuple[Edit, ...] = (),
+        *,
+        then: list[list[str]] | None = None,
+    ) -> _Advice:
+        if blocked is not None:
+            return _Advice(lines, reason=blocked)
+        if cwd is None:
+            return _Advice(lines, reason="The working directory is not known.")
+        # The same written requirement can need different edits on different targets.
+        if len({(e.file, e.old) for e in changes}) != len(changes):
+            return _Advice(lines, reason="The same requirement needs different edits on different targets.")
+        return _Advice(lines, command, cwd, changes, then or [])
+
     if kind == "uv":
         # Bare names: uv applies NAME==VERSION to every Python the lock covers, so a release whose Requires-Python
         # leaves out an older one in requires-python makes the lock unsatisfiable; a bare name upgrades each fork.
-        bare = " ".join(f"--upgrade-package {n}" for n in dict.fromkeys(c.row.package.name for c in cells))
+        bare = " ".join(bare_args)
         check = (
             f": uv moves each to the newest release your constraints allow, so check that it's at least "
             f"{', '.join(map(code, pins))}, then run wheelgap again."
@@ -1155,38 +1215,61 @@ def _how(source: Source, cells: list[Cell], code: Callable[[str], str] = _plain)
                     f"{', '.join(map(code, _pins(held)))}"
                 )
             steps = steps[:1] + [step[0].lower() + step[1:] for step in steps[1:]]  # one sentence
-            options = "".join(f" --upgrade-package {n}" for n in dict.fromkeys(upgrade))
+            args = [arg for n in dict.fromkeys(upgrade) for arg in ("--upgrade-package", n)]
             # A project whose dependencies uv builds (dynamic, from a requirements file) keeps its cached metadata:
             # after the relax, uv lock reads it again only for --refresh-package.
-            options += "".join(f" --refresh-package {n}" for n in dict.fromkeys(n for c in held for n in _holders(c)))
+            args += [
+                arg for n in dict.fromkeys(n for c in held for n in _holders(c)) for arg in ("--refresh-package", n)
+            ]
+            options = "".join(f" {arg}" for arg in args)
             if source.uv_script is not None:
-                return [f"{'; '.join(steps)}; then run {code(f'uv lock --script {source.uv_script}{options}')}{check}"]
+                lines = [f"{'; '.join(steps)}; then run {code(f'uv lock --script {source.uv_script}{options}')}{check}"]
+                if held:
+                    return _Advice(lines, reason="A requirement must be relaxed, but its exact edit is unknown.")
+                return exact(
+                    lines,
+                    ["uv", "lock", "--script", str(Path(source.uv_script).absolute()), *args],
+                    str(Path.cwd()),
+                    tuple(found),
+                )
             folder = str(source.uv_pyproject.parent) if source.uv_pyproject is not None else "."
             where = "the project folder" if folder == "." else code(folder)
-            return [
+            lines = [
                 f"{'; '.join(steps)}; then, in {where}, run {code(f'uv lock{options}')}, then {code('uv sync')}{check}"
             ]
+            if held:
+                return _Advice(lines, reason="A requirement must be relaxed, but its exact edit is unknown.")
+            return exact(lines, ["uv", "lock", *args], cwd, tuple(found), then=[["uv", "sync"]])
         if source.uv_script is not None:
-            return [
+            lines = [
                 f"For {code(Path(source.uv_script).name)}'s lock, run "
                 f"{code(f'uv lock --script {source.uv_script} {bare}')}{check}"
             ]
+            return exact(
+                lines, ["uv", "lock", "--script", str(Path(source.uv_script).absolute()), *bare_args], str(Path.cwd())
+            )
         folder = str(source.uv_pyproject.parent) if source.uv_pyproject is not None else "."
         where = "the project folder" if folder == "." else code(folder)
-        return [f"In {where}, run {code(f'uv lock {bare}')}, then {code('uv sync')}{check}"]
+        lines = [f"In {where}, run {code(f'uv lock {bare}')}, then {code('uv sync')}{check}"]
+        return exact(lines, ["uv", "lock", *bare_args], cwd, then=[["uv", "sync"]])
     if kind in ("poetry", "pdm"):
         tool = "poetry" if kind == "poetry" else "pdm"
-        update = f"{tool} update {' '.join(dict.fromkeys(c.row.package.name for c in cells))}"
-        return [
-            f"Run {code(update)} for {label}: it stays within {code('pyproject.toml')}'s constraints and picks the "
-            f"newest release they allow, so check that it's at least {', '.join(map(code, pins))} "
-            "(widen the constraint if not), then run wheelgap again."
-        ]
+        command_args = [tool, "update", *names]
+        update = " ".join(command_args)
+        return exact(
+            [
+                f"Run {code(update)} for {label}: it stays within {code('pyproject.toml')}'s constraints and picks the "
+                f"newest release they allow, so check that it's at least {', '.join(map(code, pins))} "
+                "(widen the constraint if not), then run wheelgap again."
+            ],
+            command_args,
+            cwd,
+        )
     if kind == "requirements" and _hashed(cells):
         exported = _export_header(source)
         if exported is not None:
             tool, command = exported
-            names = " ".join(dict.fromkeys(c.row.package.name for c in cells))
+            joined_names = " ".join(names)
             check = (
                 f"{tool} moves each to the newest release your constraints allow, so check that it's at least "
                 f"{', '.join(map(code, pins))} (widen the constraint if not)"
@@ -1200,43 +1283,68 @@ def _how(source: Source, cells: list[Cell], code: Callable[[str], str] = _plain)
                     else f"{code(f'uv lock {bare}')} with the export's {code('--script')}, {code('--project')} or "
                     f"{code('--directory')} option"
                 )
-                return [
-                    f"{label} pins hashes and was made by {code(command)}, so upgrade its lock instead: run "
-                    f"{run_lock}; {check}; then run the {code('uv export')} command at the top of {label} again."
-                ]
+                return _Advice(
+                    [
+                        f"{label} pins hashes and was made by {code(command)}, so upgrade its lock instead: run "
+                        f"{run_lock}; {check}; then run the {code('uv export')} command at the top of {label} again."
+                    ],
+                    reason="The export's original working directory and options must be confirmed.",
+                )
             if tool == "pdm":
-                return [
-                    f"{label} pins hashes and was made by {code('pdm export')}, so upgrade its lock instead: run "
-                    f"{code(f'pdm update {names}')}; {check}; then run {code('pdm export')} again with the options "
-                    "you made it with."
-                ]
-        return [
-            f"{label} pins hashes, so instead of editing the pins to {', '.join(map(code, pins))}, regenerate it: "
-            f"{code(f'pip-compile {options}')}, or {code(f'uv pip compile {options}')} with the options you made it "
-            "with."
-        ]
+                return _Advice(
+                    [
+                        f"{label} pins hashes and was made by {code('pdm export')}, so upgrade its lock instead: run "
+                        f"{code(f'pdm update {joined_names}')}; {check}; then run {code('pdm export')} again with "
+                        "the options you made it with."
+                    ],
+                    reason="The original PDM export options and working directory are not known.",
+                )
+        return _Advice(
+            [
+                f"{label} pins hashes, so instead of editing the pins to {', '.join(map(code, pins))}, regenerate it: "
+                f"{code(f'pip-compile {options}')}, or {code(f'uv pip compile {options}')} with the options you "
+                "made it with."
+            ],
+            reason="The original compiler, input and options are not known.",
+        )
     if kind == "requirements":
         # The file whose line pins it: a -r include's, not the top file's.
         by_file: dict[str, list[Cell]] = {}
         for c in cells:
             by_file.setdefault(_origin_file(c.row.package.origin, source), []).append(c)
-        return [
-            f"In {code(f)}, change the {_what(cs)} to {', '.join(map(code, _pins(cs)))}." for f, cs in by_file.items()
-        ]
+        return _Advice(
+            [
+                f"In {code(f)}, change the {_what(cs)} to {', '.join(map(code, _pins(cs)))}."
+                for f, cs in by_file.items()
+            ],
+            reason="The requirements need manual edits, not an installer command.",
+        )
     if kind == "conda-env":
-        return [f"In {label}'s {code('pip:')} list, change the pins to {', '.join(map(code, pins))}."]
+        return _Advice(
+            [f"In {label}'s {code('pip:')} list, change the pins to {', '.join(map(code, pins))}."],
+            reason="The environment file needs manual edits.",
+        )
     if kind == "script":
         # Without a lock, uv resolves the block again whenever it changes: nothing to run besides the script itself.
-        return [
-            f"In {label}'s {code('# /// script')} block, change the requirements to {', '.join(map(code, pins))}; "
-            f"with no lock beside it, {code(f'uv run {source.shown}')} resolves the block again when it changes."
-        ]
+        return _Advice(
+            [
+                f"In {label}'s {code('# /// script')} block, change the requirements to {', '.join(map(code, pins))}; "
+                f"with no lock beside it, {code(f'uv run {source.shown}')} resolves the block again when it changes."
+            ],
+            reason="The script needs manual edits; running it would execute project code.",
+        )
     if kind is None:  # package names on the command line
-        return [f"Use {', '.join(map(code, pins))} instead."]
+        return _Advice([f"Use {', '.join(map(code, pins))} instead."], reason="No installer or project was named.")
     if kind == "pyproject":
-        return [f"In {label}, change the requirements so they allow {', '.join(map(code, pins))}."]
+        return _Advice(
+            [f"In {label}, change the requirements so they allow {', '.join(map(code, pins))}."],
+            reason="The project requirements need manual edits.",
+        )
     # pylock.toml, Pipfile.lock, pixi.lock, a pip report: made by a tool wheelgap doesn't drive.
-    return [f"Upgrade to {', '.join(map(code, pins))} with the tool that made {label}, then lock again."]
+    return _Advice(
+        [f"Upgrade to {', '.join(map(code, pins))} with the tool that made {label}, then lock again."],
+        reason="The command depends on the tool that made this input.",
+    )
 
 
 def _what(cells: list[Cell]) -> str:
@@ -1387,6 +1495,67 @@ def _build_lines(cs: list[Cell], multi_py: bool, code: Callable[[str], str]) -> 
     return [build_text(packages, _labels(each, multi_py), code) for packages, each in by.items()]
 
 
+def _split(upgrades: list[Cell]) -> list[str]:
+    """The packages with a row whose gap targets got different releases: no one release has wheels for all of them."""
+    versions: dict[int, set[str | None]] = {}
+    for c in upgrades:
+        versions.setdefault(id(c.row), set()).add(c.version)
+    return list(dict.fromkeys(c.row.package.name for c in upgrades if len(versions[id(c.row)]) > 1))
+
+
+def _split_line(name: str, each: list[Cell], multi_py: bool, code: Callable[[str], str]) -> str:
+    per = "; ".join(
+        f"{code(p)} for {_labels([c for c in each if f'{name}=={c.version}' == p], multi_py)}" for p in _pins(each)
+    )
+    return (
+        f"No one release of {code(name)} has wheels for all of these targets ({per}): pick the one for the targets "
+        "you need."
+    )
+
+
+def commands_json(cells: list[Cell], multi_py: bool) -> list[dict[str, object]]:
+    """Exact commands (never executed here), or manual advice, from the same plans as the text."""
+    upgrades = [c for c in cells if c.kind == UPGRADE]
+    split = _split(upgrades)
+    result: list[dict[str, object]] = []
+
+    def entry(cs: list[Cell], advice: _Advice) -> dict[str, object]:
+        expected: dict[tuple[str, str], list[str]] = {}
+        for c in cs:
+            if c.version is not None:
+                labels = expected.setdefault((c.row.package.name, c.version), [])
+                if (label := c.target.label(multi_py)) not in labels:
+                    labels.append(label)
+        out: dict[str, object] = {
+            "source": cs[0].source.label,
+            "packages": list(dict.fromkeys(c.row.package.name for c in cs)),
+            "targets": list(dict.fromkeys(c.target.label(multi_py) for c in cs)),
+            "expect": [
+                {"package": package, "at_least": version, "targets": labels}
+                for (package, version), labels in expected.items()
+            ],
+            "edits": [
+                {"file": str(Path(e.file).absolute()), "from": e.old, "to": e.new, "script": e.script}
+                for e in advice.edits
+            ],
+            "advice": " ".join(advice.lines),
+        }
+        if advice.command is not None:
+            out.update(command=advice.command, cwd=advice.cwd, then=advice.then)
+        else:
+            out["reason"] = advice.reason or "No exact command is known."
+        return out
+
+    for cs in _by_source([c for c in upgrades if c.row.package.name not in split]).values():
+        result.append(entry(cs, _advice(cs[0].source, cs)))
+    for name in split:
+        # No command, a uv.lock's either: uv locks one release of it for every target, so `expect` couldn't hold.
+        for cs in _by_source([c for c in upgrades if c.row.package.name == name]).values():
+            line = _split_line(name, cs, multi_py, _plain)
+            result.append(entry(cs, _Advice([line], reason=line)))
+    return result
+
+
 def _lines(
     cells: list[Cell],
     multi_py: bool,
@@ -1409,25 +1578,14 @@ def _lines(
                 line += f" ({PRERELEASE_TEXT})"
             line += f": {_labels(group, multi_py)}"
             up.append(line + (f" ({'; '.join(notes)})" if notes else ""))
-    versions: dict[int, set[str | None]] = {}
-    for c in upgrades:
-        versions.setdefault(id(c.row), set()).add(c.version)
-    # A row whose gap targets got different releases: no one release has wheels for all of them.
-    split = list(dict.fromkeys(c.row.package.name for c in upgrades if len(versions[id(c.row)]) > 1))
+    split = _split(upgrades)
     ways: list[str] = []
     # A split package's pins aren't in the how line (one file can't pin two releases of it), except for a uv.lock's
     # bare --upgrade-package NAME.
     for cs in _by_source([c for c in upgrades if c.row.package.name not in split or c.source.kind == "uv"]).values():
         ways += how(cs[0].source, cs, code)
     for name in split:
-        each = [c for c in upgrades if c.row.package.name == name]
-        per = "; ".join(
-            f"{code(p)} for {_labels([c for c in each if f'{name}=={c.version}' == p], multi_py)}" for p in _pins(each)
-        )
-        ways.append(
-            f"No one release of {code(name)} has wheels for all of these targets ({per}): pick the one for the "
-            "targets you need."
-        )
+        ways.append(_split_line(name, [c for c in upgrades if c.row.package.name == name], multi_py, code))
     if upgrades:
         ways.append(RESOLVE_NOTE)
     # Not looked up: the why lines below say so, as they're not known to have no fix; nor are uv's maybe-forks.

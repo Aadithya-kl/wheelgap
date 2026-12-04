@@ -1205,6 +1205,7 @@ def report_json(
         report["gap_wheels"] = gapwheels.to_json(gap_wheels, multi_py, fix.alternatives(fix_cells or []))
     if fix_cells is not None:  # --fix: how many gap cells an upgrade, a gap wheel or nothing fixes
         report["fix_summary"] = fix.counts(fix_cells)
+        report["fix_commands"] = fix.commands_json(fix_cells, multi_py)
     if dockerfile_inputs is not None:
         report["dockerfile_inputs"] = dockerfile_inputs
     if dockerfile_notes:

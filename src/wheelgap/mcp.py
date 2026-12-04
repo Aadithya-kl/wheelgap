@@ -199,6 +199,9 @@ _FIX_HELP = (
     "or 'none' (reason; for loses_wheel and uv_may_fork also drops and blocked, and for uv_may_fork try, the "
     "command to try, and try_in, the folder to run it in), and 'fix_summary' counts them; an upgrade comes first, "
     "and wheelgap doesn't resolve, so the rest of the dependencies must allow it. "
+    "'fix_commands' gives the upgrades' steps: each entry has either 'command' (an argv list), 'cwd' and 'then' "
+    "(argv lists to run after it), plus 'expect' (package, at_least, targets) to verify by checking again; or a "
+    "'reason' and no command, and then never guess one. "
     "It costs one request to wheelgap.github.io that names no package, plus one to pypi.org per gap package "
     "positively from PyPI for its release list, as --suggest does. The wheels are unofficial: built by wheelgap "
     "from the PyPI sdist, not by the package's maintainers, so tell the user that and ask before adding the index "
@@ -1467,6 +1470,15 @@ def _run_cli(
         result["gap_wheel_about"] = gapwheels.ABOUT
     if "fix_summary" in data:  # --fix: how many gap cells an upgrade, a gap wheel or nothing fixes
         result["fix_summary"] = data["fix_summary"]
+    if "fix_commands" in data:
+        result["fix_commands"] = [
+            step
+            | {
+                "targets": [label[t] for t in step["targets"]],
+                "expect": [e | {"targets": [label[t] for t in e["targets"]]} for e in step["expect"]],
+            }
+            for step in data["fix_commands"]
+        ]
     return result
 
 

@@ -3062,6 +3062,7 @@ JSON_TYPES = {"object": dict, "array": list, "string": str, "integer": int, "boo
 def _check_schema(value, schema, root, where="$"):
     """Validate `value` against the JSON Schema keywords the output schema uses, and no others."""
     known = {"$ref", "type", "enum", "minimum", "required", "properties", "additionalProperties", "items", "minItems"}
+    known.add("oneOf")
     annotations = {"$schema", "$id", "$defs", "title", "description"}
     assert set(schema) <= known | annotations, f"{where}: the test doesn't check {set(schema) - known - annotations}"
     if "$ref" in schema:
@@ -3082,6 +3083,11 @@ def _check_schema(value, schema, root, where="$"):
     if "minItems" in schema and isinstance(value, list):
         assert len(value) >= schema["minItems"], (where, value)
     if isinstance(value, dict):
+        if "oneOf" in schema:
+            # The fix plan has exactly one of two sets of required keys.
+            for choice in schema["oneOf"]:
+                assert set(choice) == {"required"}, (where, choice)
+            assert sum(set(choice["required"]) <= set(value) for choice in schema["oneOf"]) == 1, (where, value)
         properties = schema.get("properties", {})
         assert set(schema.get("required", [])) <= set(value), (where, sorted(value))
         for key, item in value.items():
