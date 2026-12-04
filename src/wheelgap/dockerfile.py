@@ -4847,10 +4847,14 @@ def dockerfile_requirements(
     `RUN uv pip install --system -r FILE` is read too (with -c FILE and the flags in _UV_FLAGS_READ, and the
     documented `COPY --from=ghcr.io/astral-sh/uv /uv /uvx DEST/`), through the same lookup and checks. `uv_installs`
     must be given for it, and collects the (line, file) pairs uv installs: the caller checks those by uv's rules, not
-    pip's. Because wheelgap picks a release for a range as pip does, a uv line is read only when every requirement is
-    pinned with == (as for --prefer-binary) and `dependencies` is false; a copied uv.toml or pyproject.toml that uv
-    reads settings from (_copies_uv_config), a file not named *.txt or *.in, and a -r inside a constraints file
-    (which uv reads as constraints) are errors as well.
+    pip's. Unpinned uv requirements are read using uv resolution safeguards.
+    When wheelgap cannot establish the release uv would select, it reports
+    an unknown result instead of guessing. Dependency resolution with --deps
+    remains unsupported for uv installation lines.
+
+    A copied uv.toml or pyproject.toml with uv settings (_copies_uv_config),
+    a requirements file not named *.txt or *.in, and a -r inside a
+    constraints file (which uv reads as constraints) remain errors.
 
     `RUN uv sync --locked` or `--frozen` (with the optional flags `_uv_sync` reads) is read too: the uv.lock and
     pyproject.toml it reads in its working folder are followed back to the build context like -r FILE is, the lock
@@ -5532,20 +5536,9 @@ def _dockerfile_requirements(
             # requirement that only a constraint pins with == counts as pinned.
             unpinned = (
                 [p for p in parse_requirements(host, constraint_paths, hosts).packages if not p.version]
-                if (install.prefer_binary or uv) and not dependencies
+                if install.prefer_binary and not dependencies
                 else []
             )
-            if uv and unpinned:
-                where = host.name
-                if unpinned[0].origin != host.name:
-                    where = f"{unpinned[0].origin} (read with {host.name})"
-                # wheelgap picks a release for a range as pip does, and pip skips releases whose Requires-Python
-                # upper bound leaves the image's Python out, which uv takes: only a pin gives both the same one.
-                raise DockerfileError(
-                    f"line {number}: uv pip install: {unpinned[0].name} in {where} isn't pinned with ==, and uv "
-                    "and pip can pick different versions for a range: pin it (in the file, or in a constraints "
-                    "file)"
-                )
             if install.prefer_binary and (dependencies or unpinned):
                 where = host.name
                 if unpinned and unpinned[0].origin != host.name:
@@ -5606,11 +5599,6 @@ def _dockerfile_requirements(
             loose = [
                 name for name in install.names if requirement_to_package(name, "").version is None
             ]  # with a marker or extras, a pin is still a pin
-            if uv and loose and not install.pytorch:
-                raise DockerfileError(
-                    f"line {number}: uv pip install: {loose[0]} isn't pinned with ==, and uv and pip can pick "
-                    "different versions for a range: pin it"
-                )
             if install.prefer_binary and (dependencies or loose):
                 raise DockerfileError(
                     f"line {number}: pip install --prefer-binary makes pip pick an older release that has a "

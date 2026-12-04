@@ -3477,7 +3477,7 @@ def test_dockerfile_inputs_notes_a_version_a_named_requirement_keeps(tmp_path):
         ("pip install -U", "numpy>=2"),
         ("pip install", "numpy==2.5.5"),  # a pin is checked as written
         ("pip install", "scipy>=1"),  # a different package isn't kept
-        # A uv line with --upgrade (uv lines are read only when every requirement is pinned).
+        # A uv --upgrade line replaces the earlier install instead of keeping its version.
         ("uv pip install --system --upgrade", "numpy==2.5.5"),
         ("pip install", "numpy>=2.2"),  # 2.1.0 doesn't satisfy it: pip replaces it with the newest match
         ("pip install", "numpy>=2; python_version >= '3.10'"),  # a marker: installed or not depends on the target
@@ -3674,6 +3674,115 @@ def test_cli_dockerfile_inputs_checks_a_uv_install_as_uv_installs_it(tmp_path, c
 
 
 _UV_RUN = "FROM python:3.13\nWORKDIR /app\nCOPY {} ./\nRUN uv pip install --system {}\n"
+
+
+@pytest.mark.parametrize(
+    "requires_python, expected_code",
+    [
+        (None, 0),
+        (">=3.8,<3.12", 1),
+    ],
+)
+def test_cli_dockerfile_inputs_uv_range_end_to_end(
+    tmp_path, capsys, fake_pypi, monkeypatch, requires_python, expected_code
+):
+    from conftest import FAKE_INDEX
+
+    monkeypatch.setitem(
+        FAKE_INDEX,
+        "uvclirange",
+        {
+            "1.0": [
+                {
+                    "filename": "uvclirange-1.0-py3-none-any.whl",
+                    "requires_python": None,
+                }
+            ],
+            "2.0": [
+                {
+                    "filename": "uvclirange-2.0-py3-none-any.whl",
+                    "requires_python": requires_python,
+                }
+            ],
+        },
+    )
+
+    path = _context(
+        tmp_path,
+        _UV_RUN.format("requirements.txt", "-r requirements.txt"),
+        ["requirements.txt"],
+    )
+    (tmp_path / "requirements.txt").write_text("uvclirange>=1,<3\n", encoding="utf-8")
+
+    code = main(
+        [
+            "--dockerfile",
+            str(path),
+            "--dockerfile-inputs",
+            "--json",
+            "--no-cache",
+        ]
+    )
+    captured = capsys.readouterr()
+    assert code == expected_code, captured.err
+
+    package = json.loads(captured.out)["packages"][0]
+    assert package["name"] == "uvclirange"
+
+    if requires_python is None:
+        assert package["version"] == "2.0"
+        assert package["error"] is None
+        assert package["results"] == {"linux-x86_64": "wheel"}
+    else:
+        assert package["results"] == {"linux-x86_64": "unknown"}
+        assert "uv may install uvclirange 2.0" in package["error"]
+        assert "pip would install 1.0" in package["error"]
+        assert "Requires-Python" in package["error"]
+
+
+def test_cli_dockerfile_inputs_uv_bare_name_end_to_end(tmp_path, capsys, fake_pypi, monkeypatch):
+    from conftest import FAKE_INDEX
+
+    monkeypatch.setitem(
+        FAKE_INDEX,
+        "uvclinamed",
+        {
+            "2.0": [
+                {
+                    "filename": "uvclinamed-2.0-py3-none-any.whl",
+                    "requires_python": None,
+                }
+            ],
+        },
+    )
+
+    path = _context(
+        tmp_path,
+        "FROM python:3.13\nRUN uv pip install --system uvclinamed\n",
+    )
+
+    code = main(
+        [
+            "--dockerfile",
+            str(path),
+            "--dockerfile-inputs",
+            "--json",
+            "--no-cache",
+        ]
+    )
+    captured = capsys.readouterr()
+    assert code == 0, captured.err
+    # The unpinned-names note names the installer the line runs.
+    assert (
+        f"wheelgap: note: {path}:2: RUN uv pip install names 1 unpinned package (uvclinamed), so the newest "
+        "matching release was checked; pin them to check what you install\n"
+    ) in captured.err
+
+    package = json.loads(captured.out)["packages"][0]
+    assert package["name"] == "uvclinamed"
+    assert package["version"] == "2.0"
+    assert package["error"] is None
+    assert package["results"] == {"linux-x86_64": "wheel"}
 
 
 @pytest.mark.parametrize(
@@ -4172,41 +4281,110 @@ def test_dockerfile_requirements_no_deps_read_without_deps_refused_with_deps(tmp
         dockerfile_requirements(path_uv, dependencies=True, uv_installs=set())
 
 
-def test_dockerfile_requirements_uv_needs_every_requirement_pinned(tmp_path):
+def test_dockerfile_requirements_uv_reads_ranges_and_constraints(tmp_path):
     files = ["requirements.txt", "base.txt", "constraints.txt"]
-    path = _context(tmp_path, _UV_RUN.format(" ".join(files), "-r requirements.txt"), files)
+    path = _context(
+        tmp_path,
+        _UV_RUN.format(" ".join(files), "-r requirements.txt"),
+        files,
+    )
     requirements, base, constraints = (tmp_path / name for name in files)
-    assert dockerfile_requirements(path, uv_installs=set()) == [(4, requirements)]
-    # wheelgap picks a release for a range as pip does, and uv can pick another: a range is refused, not guessed.
+
+    # uv requirements may be bare names or version ranges.
     for text in ("purewheel\n", "purewheel>=3,<4\n"):
         requirements.write_text(text, encoding="utf-8")
-        with pytest.raises(
-            DockerfileError,
-            match=":4: uv pip install: purewheel in requirements.txt isn't pinned with ==, and uv and pip can pick",
-        ):
-            dockerfile_requirements(path, uv_installs=set())
-    # The same in a file it includes.
-    requirements.write_text("-r base.txt\npurewheel==3.1\n", encoding="utf-8")
+        uv_installs: set[tuple[int, Path]] = set()
+
+        assert dockerfile_requirements(path, uv_installs=uv_installs) == [(4, requirements)]
+        assert uv_installs == {(4, requirements)}
+
+    # Ranges in included requirements files are accepted too.
+    requirements.write_text(
+        "-r base.txt\npurewheel==3.1\n",
+        encoding="utf-8",
+    )
     base.write_text("nowheels>=0.9\n", encoding="utf-8")
-    with pytest.raises(
-        DockerfileError,
-        match=r":4: uv pip install: nowheels in base.txt \(read with requirements.txt\) isn't pinned with ==",
-    ):
-        dockerfile_requirements(path, uv_installs=set())
-    # pip installs the same files without pins, and wheelgap reads them as before.
+
+    uv_installs = set()
+    assert dockerfile_requirements(path, uv_installs=uv_installs) == [(4, requirements)]
+    assert uv_installs == {(4, requirements)}
+
+    # Ordinary pip continues to read the same requirements.
     uv_line = path.read_text(encoding="utf-8")
-    path.write_text(uv_line.replace("uv pip install --system", "pip install"), encoding="utf-8")
+    path.write_text(
+        uv_line.replace("uv pip install --system", "pip install"),
+        encoding="utf-8",
+    )
     assert dockerfile_requirements(path) == [(4, requirements)]
-    # A requirement that the line's constraints file pins with == is pinned for uv too (uv 0.13.1 installs
-    # six==1.15.0 for `six` with `-c` naming a file that has six==1.15.0).
-    path.write_text(uv_line.replace("-r requirements.txt", "-r requirements.txt -c constraints.txt"), "utf-8")
+
+    # A constraint that pins a requirement remains supported.
+    path.write_text(
+        uv_line.replace(
+            "-r requirements.txt",
+            "-r requirements.txt -c constraints.txt",
+        ),
+        encoding="utf-8",
+    )
     base.write_text("nowheels\n", encoding="utf-8")
     constraints.write_text("nowheels==0.9\n", encoding="utf-8")
+
     found: dict = {}
-    uv_installs: set = set()
+    uv_installs = set()
+
     assert dockerfile_requirements(path, constraints=found, uv_installs=uv_installs) == [(4, requirements)]
     assert found == {requirements: (constraints,)}
     assert uv_installs == {(4, requirements)}
+
+
+@pytest.mark.parametrize(
+    "requirement",
+    [
+        "purewheel",
+        "purewheel>=3,<4",
+    ],
+)
+def test_dockerfile_requirements_uv_accepts_ranges(tmp_path, requirement):
+    path = _context(
+        tmp_path,
+        _UV_RUN.format("requirements.txt", "-r requirements.txt"),
+        ["requirements.txt"],
+    )
+
+    requirements = tmp_path / "requirements.txt"
+    requirements.write_text(requirement + "\n", encoding="utf-8")
+
+    uv_installs: set[tuple[int, Path]] = set()
+
+    found = dockerfile_requirements(
+        path,
+        uv_installs=uv_installs,
+    )
+
+    assert found == [(4, requirements)]
+    assert uv_installs == {(4, requirements)}
+
+
+def test_dockerfile_requirements_uv_accepts_bare_named_package(
+    tmp_path,
+):
+    path = _context(
+        tmp_path,
+        _UV_RUN.format("requirements.txt", "purewheel"),
+        ["requirements.txt"],
+    )
+
+    report = InputsReport()
+    uv_installs: set[tuple[int, Path]] = set()
+
+    found = dockerfile_requirements(
+        path,
+        report=report,
+        uv_installs=uv_installs,
+    )
+
+    assert found == []
+    assert uv_installs == set()
+    assert report.named == [(4, ["purewheel"], True)]
 
 
 def test_cli_dockerfile_inputs_refuses_deps_for_a_uv_install(tmp_path, capsys, fake_pypi):
@@ -6473,9 +6651,6 @@ _ANOTHER_INDEX = (
         ("pip -U install six", ":4: `pip -U`: only `install` is read of pip's"),
         ("uv pip --strict install --system six==1.16.0", ":4: .*only `install` is read of uv pip"),
         ("pip install six || true", ":4: `pip install six` is in a list with \\|\\|"),
-        # uv picks its own version for a range, so under uv a name must be pinned.
-        ("uv pip install --system six", ":4: uv pip install: six isn't pinned with ==, and uv and pip can pick"),
-        ("uv pip install --system 'six>=1.16'", ":4: uv pip install: six>=1.16 isn't pinned"),
         ("uv pip install six==1.16.0", ":4: uv pip install needs --system"),
         ("uv pip install --system --prerelease=allow six==1.16.0", ":4: uv pip install --prerelease=allow: .* for uv"),
     ],
@@ -6484,6 +6659,47 @@ def test_dockerfile_requirements_stops_on_install_lines_it_cant_read_as_names(tm
     with pytest.raises(DockerfileError, match=error) as excinfo:
         _named(tmp_path, f"RUN {run}\n")
     assert "secret" not in str(excinfo.value)
+
+
+def test_cli_dockerfile_inputs_propagates_uv_resolution_mode(tmp_path, capsys, fake_pypi, monkeypatch):
+    from wheelgap import cli
+
+    path = _context(
+        tmp_path,
+        "FROM python:3.13\n"
+        "WORKDIR /app\n"
+        "COPY pip-requirements.txt uv-requirements.txt ./\n"
+        "RUN pip install -r pip-requirements.txt\n"
+        "RUN uv pip install --system -r uv-requirements.txt\n"
+        "RUN pip install ranged==2.0\n"
+        "RUN uv pip install --system pythonranged==2.0\n",
+        ["pip-requirements.txt", "uv-requirements.txt"],
+    )
+
+    (tmp_path / "pip-requirements.txt").write_text("purewheel==3.1\n", encoding="utf-8")
+    (tmp_path / "uv-requirements.txt").write_text("unpinned==4.2\n", encoding="utf-8")
+
+    observed = {}
+    real_fill_all = cli.fill_all
+
+    def capture_modes(packages, **kwargs):
+        observed.update({package.name: package.uv_resolution for package in packages})
+        return real_fill_all(packages, **kwargs)
+
+    monkeypatch.setattr(cli, "fill_all", capture_modes)
+
+    assert main(["--dockerfile", str(path), "--dockerfile-inputs", "--json"]) == 0
+
+    assert observed == {
+        "purewheel": False,
+        "unpinned": True,
+        "ranged": False,
+        "pythonranged": True,
+    }
+
+    data = json.loads(capsys.readouterr().out)
+    assert len(data["packages"]) == 4
+    assert all(package["error"] is None for package in data["packages"])
 
 
 def test_cli_dockerfile_inputs_checks_the_names_an_install_line_names(tmp_path, capsys, fake_pypi):

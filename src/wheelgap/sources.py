@@ -156,6 +156,8 @@ class Package:
     # The empty set marks the package for targets where a line's marker can't be decided (or a set no package has).
     marker_group: MarkerGroup | None = None
     marker_sets: frozenset[frozenset[int]] = frozenset()
+    # Resolve unpinned requirements using uv's release selection rules instead of pip's.
+    uv_resolution: bool = False
 
     def __post_init__(self) -> None:
         # A name that is a credential (a pasted ghp_..., pypi-... token) would reach every output: never read as one.

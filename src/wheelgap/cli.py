@@ -2885,8 +2885,9 @@ def _main(argv: list[str], project: Path | None = None) -> int:
                     if loose and not quiet:
                         noun = "package" if len(loose) == 1 else "packages"
                         listed = ", ".join(loose[:2]) + (", …" if len(loose) > 2 else "")
+                        installer = "uv pip install" if by_uv else "pip install"
                         print(
-                            f"wheelgap: note: {named.label}: RUN pip install names {len(loose)} unpinned {noun} "
+                            f"wheelgap: note: {named.label}: RUN {installer} names {len(loose)} unpinned {noun} "
                             f"({listed}), so the newest matching release was checked; pin them to check what "
                             "you install",
                             file=sys.stderr,
@@ -3222,7 +3223,11 @@ def _main(argv: list[str], project: Path | None = None) -> int:
 
     needed_by_source = [selected_packages(source, targets) for source in sources]
     packages = [package for needed in needed_by_source for package in needed]
+    uv_files = {requirements for line, requirements in installs if (line, requirements) in uv_installs}
     for s, needed in zip(sources, needed_by_source, strict=True):
+        if s.path in uv_files or id(s) in uv_named:
+            for package in needed:
+                package.uv_resolution = True
         if s.uv_selection is not None and not s.uv_selection.only_groups and not quiet:
             kept, start = {id(p) for p in needed}, set(uv_selected_roots(s))
             members = {s.packages[i].name for i in s.roots if i not in start and id(s.packages[i]) not in kept}
@@ -3288,7 +3293,6 @@ def _main(argv: list[str], project: Path | None = None) -> int:
     # a uv.lock checked with --online does just above: uv checks only the lower bound of a file's Requires-Python,
     # so it installs a pin pip refuses (uv 0.13.1 installs sktime==0.20.0, Requires-Python <3.12,>=3.8, on Python
     # 3.13; pip finds no matching distribution). Every requirement in such a file is pinned (dockerfile_requirements).
-    uv_files = {requirements for line, requirements in installs if (line, requirements) in uv_installs}
     for source, needed in zip(sources, needed_by_source, strict=True):
         if source.path in uv_files or id(source) in uv_named:
             restore_uv_python_files(needed, pythons)
