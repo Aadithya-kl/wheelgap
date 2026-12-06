@@ -22,13 +22,28 @@ For the known cases where wheelgap's answer can differ from pip's and uv's, see
 Version ranges such as `numpy>=1.26,<2` use the newest matching release with a non-yanked file whose
 `Requires-Python` permits the selected Python. With several `-p` versions, each Python major/minor selects its own
 release from one index response. Regular and free-threaded builds of the same Python share release selection, but
-each still checks its own wheel tags. Missing or invalid `Requires-Python` metadata is treated as unrestricted. A pre-release counts only when the range names one or nothing else matches, as in pip, unless a requirements file sets `--pre`, `--all-releases` or `--only-final` (see [requirements files](inputs.md#requirements-files)).
+each still checks its own wheel tags. Missing or invalid `Requires-Python` metadata is treated as unrestricted (pip's rule; a `uv pip install` line refuses it where it could change the pick, below). A pre-release counts only when the range names one or nothing else matches, as in pip, unless a requirements file sets `--pre`, `--all-releases` or `--only-final` (see [requirements files](inputs.md#requirements-files)).
 Exact pins (`name==1.2.3`) skip files whose `Requires-Python` excludes the selected Python, as pip does, and resolve
 per Python the same way. Bare package names keep their existing behavior. This applies to both the PyPI JSON API and
 `--index-url` simple indexes. A `uv.lock` is the exception: it's answered the way `uv sync` installs it, and uv
 checks only the lower bound of `Requires-Python`, so with `--online` a file that pip leaves out for a `<` or `<=`
 bound, or for `==3.14.*`, `~=3.14.0` or `!=3.15.*` on Python 3.15, still counts, and the report says pip would refuse
 it (see [uv.lock](inputs.md#uvlock)).
+For a range or a bare name, a target that the newest matching release has no file pip would take for (no matching wheel,
+and no sdist, or only one `--only-binary` forbids) shows `unknown`, not `missing`: pip installs an older release in the
+range that has one (see [differences](differences.md#version-ranges)). When no other release the range allows has a file
+pip would take there, or for a pin, it shows `missing`.
+
+Under a `RUN uv pip install` line read with `--dockerfile-inputs`, a range or a bare name is answered by uv's rule as
+well as pip's, for each Python (a bare name resolves per Python there, as a range does). uv checks only the lower
+bound of `Requires-Python`, so it can take a newer release that pip skips for its upper bound, unless that release
+has no file for the Python at all (only wheels for other Pythons), which uv passes over too. Only a release both
+installers pick is checked. When the picks may differ, the requirement is refused and reported `unknown`, naming both
+releases; so is one whose specifier names a pre-release or whose pick is a pre-release, one where pip's pick or a
+newer release in the range has an invalid or unsupported `Requires-Python`, and one whose pick has a file without a
+`Requires-Python` field in the index response: these are refused rather than guessed. The older releases that make a
+target `unknown` rather than `missing` (above) are the ones uv would take: their `Requires-Python` upper bound is
+ignored, and a pre-release counts only when the range names one.
 
 Distinct resolutions appear as separate rows in text, Markdown and JSON, each with its selected version and only
 that Python's eligible files. Targets using another resolution show `–` (`n/a` in JSON). Identical resolutions share
@@ -77,7 +92,7 @@ still checked, so a possible gap is reported rather than hidden. See
   `-p 3.14t`) may be missing wheels for it, because uv only keeps the wheels that can serve `requires-python`. Without
   `--online`, wheelgap then also looks up its PyPI packages on the index, keeps the lock's own files if a lookup fails,
   and prints a note (with `-q`, only when some packages couldn't be re-checked). `wheelgap diff` doesn't compare such
-  a target at all (**after 0.14.0**; see [what counts as worse](diff.md#what-counts-as-worse)).
+  a target at all (see [what counts as worse](diff.md#what-counts-as-worse)).
 - `--offline` never contacts an index, for CI and coding agents without network. Inputs that need a lookup make it
   exit 2 with an error naming the packages. The `requires-python` re-check above is skipped, with a note that those
   Pythons may show false gaps. `offline = true` in `[tool.wheelgap]` makes it the project default.
@@ -185,7 +200,7 @@ Each flag then adds its own limits:
   releases weren't looked up, and why. The settings it can't read matter more here: pip treats every
   index alike, so with a private index in `pip.conf` a private package with the same name and version as one on the
   gap wheel index could install the gap wheel. Don't follow its pip advice in that setup.
-  **After 0.14.0**, `wheelgap diff --fix` (and so the Action's `compare-to`) judges names as `wheelgap NEW --fix` does,
+  `wheelgap diff --fix` (and so the Action's `compare-to`) judges names as `wheelgap NEW --fix` does,
   by the NEW input alone: the OLD input is an earlier copy of the same file, not another input of the run. A NEW
   given as git's `REF:PATH` can place a name on PyPI only by a recorded index (a `uv.lock` registry, say), so a
   requirements file read that way sends none.

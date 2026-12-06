@@ -247,6 +247,132 @@
                 }
             }
         },
+        "fix_commands": {
+            "type": "array",
+            "description": "Present only with --fix: exact upgrade steps or manual advice, grouped by input. Commands are argument arrays, never executed. Verify the expected release on each target before following then; no command when any prerequisite is unknown. Gap wheels are not commands.",
+            "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                    "source",
+                    "packages",
+                    "targets",
+                    "expect",
+                    "edits",
+                    "advice"
+                ],
+                "oneOf": [
+                    {
+                        "required": [
+                            "command",
+                            "cwd",
+                            "then"
+                        ]
+                    },
+                    {
+                        "required": [
+                            "reason"
+                        ]
+                    }
+                ],
+                "properties": {
+                    "source": {
+                        "type": "string"
+                    },
+                    "packages": {
+                        "type": "array",
+                        "items": {
+                            "type": "string"
+                        }
+                    },
+                    "targets": {
+                        "type": "array",
+                        "items": {
+                            "type": "string"
+                        }
+                    },
+                    "expect": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                                "package",
+                                "at_least",
+                                "targets"
+                            ],
+                            "properties": {
+                                "package": {
+                                    "type": "string"
+                                },
+                                "at_least": {
+                                    "type": "string"
+                                },
+                                "targets": {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "string"
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    "edits": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                                "file",
+                                "from",
+                                "to",
+                                "script"
+                            ],
+                            "properties": {
+                                "file": {
+                                    "type": "string"
+                                },
+                                "from": {
+                                    "type": "string"
+                                },
+                                "to": {
+                                    "type": "string"
+                                },
+                                "script": {
+                                    "type": "boolean"
+                                }
+                            }
+                        }
+                    },
+                    "advice": {
+                        "type": "string"
+                    },
+                    "command": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                            "type": "string"
+                        }
+                    },
+                    "cwd": {
+                        "type": "string"
+                    },
+                    "then": {
+                        "type": "array",
+                        "items": {
+                            "type": "array",
+                            "minItems": 1,
+                            "items": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "reason": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
         "fix_summary": {
             "type": "object",
             "description": "Present only with --fix: how many gap cells (a package on a target, source or missing, not ignored) each kind of packages[].fix covers. gaps is the sum of the other five; only upgrade counts as fixed by an official release (gap wheels are unofficial). It doesn't change summary or the exit code.",
@@ -259,6 +385,81 @@
                 "none": {"type": "integer", "minimum": 0, "description": "Gap cells with no fix known: kind none with reason no_newer_release, loses_wheel or no_binary."},
                 "not_looked_up": {"type": "integer", "minimum": 0, "description": "Gap cells of kind none with reason not_looked_up: not checked for an upgrade, so not known to have no fix."},
                 "uv_may_fork": {"type": "integer", "minimum": 0, "description": "Gap cells of kind none with reason uv_may_fork."}
+            }
+        },
+        "lockdown": {
+            "type": "object",
+            "description": "Present only with --lockdown: the installer settings that stop every package from building from source at install time, except those in allowed. complete is false when a package in split or unknown, or uncovered, leaves the settings unable to cover every build; the exit code is then 1 (0 with --exit-zero), and 0 when complete is true.",
+            "additionalProperties": false,
+            "required": ["complete", "installer", "file", "table", "shared", "settings", "targets", "allowed", "split", "unknown", "missing", "direct", "uncovered", "narrowed"],
+            "properties": {
+                "complete": {"type": "boolean"},
+                "installer": {"enum": ["uv", "pip"]},
+                "file": {"type": "string", "description": "Where the settings go: for a uv.lock, the file uv reads the project's settings from (a uv.toml beside it wins over pyproject.toml; a parent folder's file when the project has none; else pyproject.toml), named relative to the lock's folder when it's there; for a requirements file, the file itself."},
+                "table": {"type": ["string", "null"], "description": "uv: the table the keys go in ([tool.uv] in a pyproject.toml); null in a uv.toml and for pip."},
+                "shared": {"type": "boolean", "description": "uv: file is a parent folder's, so the settings apply to every project under it."},
+                "settings": {"type": "string", "description": "The lines to add, newline-terminated: no-build = true and no-binary-package (in table, if it isn't null), or --only-binary :all: then one --no-binary line per allowed package, in that order (pip drops a --no-binary that comes before --only-binary :all:). With format, uv's environment variables instead: UV_NO_BUILD=1 and a space-separated UV_NO_BINARY_PACKAGE, ENV-prefixed (and the list quoted) for a Dockerfile."},
+                "format": {"enum": ["env", "dockerfile"], "description": "Present only with --lockdown-format: the form settings take, instead of settings-file lines. file, table and shared then still describe the settings file, which these lines don't go in."},
+                "targets": {"type": "array", "items": {"type": "string"}, "description": "The targets the settings hold for: those checked that can build from source."},
+                "allowed": {
+                    "type": "array",
+                    "description": "Packages the settings let build: index packages that build on every target they install on, and uv.lock packages from a git, path, directory or sdist URL source (uv builds those from source).",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["name", "version"],
+                        "properties": {
+                            "name": {"type": "string"},
+                            "version": {"type": ["string", "null"], "description": "null when rows of different versions share the name."},
+                            "builds_on": {"type": "array", "items": {"type": "string"}, "description": "Index packages: the targets where it builds."},
+                            "source": {"type": "string", "description": "Non-index packages: the lock's source kind (git, path, directory, url, editable)."}
+                        }
+                    }
+                },
+                "split": {
+                    "type": "array",
+                    "description": "Packages with a wheel on some targets and a build on others: no setting allows only the builds, so each needs a fix first.",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["name", "version", "builds_on", "wheel_on", "fix"],
+                        "properties": {
+                            "name": {"type": "string"},
+                            "version": {"type": ["string", "null"]},
+                            "builds_on": {"type": "array", "items": {"type": "string"}},
+                            "source": {"type": "string", "description": "A uv.lock git, path, directory or URL entry that shares its name with an index package that has wheels: uv's settings go by name, so none lets only this one build."},
+                            "wheel_on": {"type": "array", "items": {"type": "string"}},
+                            "fix": {"type": ["object", "null"], "description": "--fix's way out for each target label where it builds, as packages[].fix gives it; null without --fix (offline)."}
+                        }
+                    }
+                },
+                "unknown": {"type": "array", "items": {"type": "string"}, "description": "Packages wheelgap couldn't look up, so it can't say whether they build."},
+                "missing": {
+                    "type": "array",
+                    "description": "No wheel and no sdist on these targets: they fail to install with or without the settings.",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["name", "version", "on"],
+                        "properties": {
+                            "name": {"type": "string"},
+                            "version": {"type": ["string", "null"]},
+                            "on": {"type": "array", "items": {"type": "string"}}
+                        }
+                    }
+                },
+                "direct": {
+                    "type": "array",
+                    "description": "Requirements files: requirements given by path, URL or -e (not a wheel), which pip builds whatever --only-binary says.",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["name", "source"],
+                        "properties": {"name": {"type": "string"}, "source": {"type": "string"}}
+                    }
+                },
+                "uncovered": {"type": ["string", "null"], "description": "Why some of what installs wasn't checked (a requirements file's dependencies, without --deps or a compiled file), making complete false; otherwise null."},
+                "narrowed": {"type": "boolean", "description": "uv: --extra, --group, --no-dev or --only-group checked only some of the lock's extras and groups, so the settings cover only those."}
             }
         },
         "summary": {
@@ -486,7 +687,7 @@
                             "url": {"type": "string", "description": "kind gap_wheel: where to download the wheel."},
                             "sha256": {"type": "string", "description": "kind gap_wheel: the wheel's SHA-256, as 64 lowercase hex digits."},
                             "unofficial": {"enum": [true], "description": "kind gap_wheel: always true: built by wheelgap from PyPI's sdist (https://wheelgap.github.io/wheels/), not by the package's maintainers."},
-                            "build_packages": {"type": ["object", "null"], "additionalProperties": false, "required": ["distro", "command", "packages", "needs", "distro_python"], "description": "Present from 0.15.0 on (older versions don't write it), kind none: with --build-info, for a reason other than not_looked_up or uv_may_fork on a Linux target that builds the release from source, the distro packages that provide what the sdist's [build-system] requires prove the build needs; null otherwise (no build info, no proven need, or another platform). Only what those requirements prove: these are build tools only, and a library the package links against (libxml2 and libxslt for lxml, BLAS, OpenSSL) isn't named.", "properties": {"distro": {"enum": ["Alpine", "Debian or Ubuntu"], "description": "Alpine for musl-* targets, Debian or Ubuntu for linux-* ones."}, "command": {"type": "string", "description": "What to run, as it stands in a fresh image: apk add --no-cache build-base, or apt-get update && apt-get install -y build-essential."}, "packages": {"type": "array", "items": {"type": "string"}, "description": "The packages command installs."}, "needs": {"type": "array", "items": {"type": "string"}, "description": "What they provide, as --explain's build needs line names it: a Rust toolchain, CMake and a C/C++ compiler, a C/C++ compiler."}, "distro_python": {"type": "array", "items": {"type": "string"}, "description": "Also needed when the build runs on the distro's own Python rather than a python:* image: always python3-dev (the Python headers): a C/C++ build needs them, and so may a Rust one that also compiles C through cffi (cryptography); extra but harmless for a PyO3-only build."}}},
+                            "build_packages": {"type": ["object", "null"], "additionalProperties": false, "required": ["distro", "command", "packages", "needs", "distro_python"], "description": "Present from 0.15.0 on (older versions don't write it), kind none: with --build-info, for a reason other than not_looked_up or uv_may_fork on a Linux target that builds the release from source, the distro packages that provide what the sdist's [build-system] requires prove the build needs; null otherwise (no build info, no proven need, or another platform). Only what those requirements prove: these are build tools only, and a library the package links against (libxml2 and libxslt for lxml, BLAS, OpenSSL) isn't named.", "properties": {"distro": {"enum": ["Alpine", "Debian or Ubuntu", "RHEL or Amazon Linux"], "description": "Alpine for musl-* targets; RHEL or Amazon Linux (from 0.16.0 on) for x86_64, aarch64, ppc64le and s390x linux-* targets at glibc 2.28 or 2.34 (RHEL 8, RHEL 9 and their rebuilds, Amazon Linux 2023), a guess from the glibc floor alone; Debian or Ubuntu for other linux-* targets."}, "command": {"type": "string", "description": "What to run, as it stands in a fresh image: apk add --no-cache build-base, apt-get update && apt-get install -y build-essential, or dnf install -y gcc gcc-c++ make."}, "packages": {"type": "array", "items": {"type": "string"}, "description": "The packages command installs."}, "needs": {"type": "array", "items": {"type": "string"}, "description": "What they provide, as --explain's build needs line names it: a Rust toolchain, CMake and a C/C++ compiler, a C/C++ compiler."}, "distro_python": {"type": "array", "items": {"type": "string"}, "description": "Also needed when the build runs on the distro's own Python rather than a python:* image: python3-dev on Alpine, Debian and Ubuntu; on RHEL or Amazon Linux, python3-devel for the distro's default python3 (3.6 on RHEL 8, 3.9 on RHEL 9 and Amazon Linux 2023) and the target Python's own package otherwise, such as python3.12-devel (the Python headers): a C/C++ build needs them, and so may a Rust one that also compiles C through cffi (cryptography); extra but harmless for a PyO3-only build."}}},
                             "drops": {"type": ["object", "null"], "additionalProperties": false, "required": ["version", "targets"], "description": "From 0.15.0 on, kind none with reason loses_wheel or uv_may_fork: the nearest newer release with a wheel for this target (version) and the targets it has no wheel for that the checked release has one for (targets, labelled as in targets); null when wheelgap has no such release to name.", "properties": {"version": {"type": "string"}, "targets": {"type": "array", "items": {"type": "string"}}}},
                             "blocked": {"type": ["object", "null"], "additionalProperties": false, "required": ["file", "requirements", "allows", "via"], "description": "From 0.15.0 on, kind none with reason loses_wheel or uv_may_fork: when the project's own requirement (as constraint reads one) leaves out the release in drops, which would otherwise make the reason uv_may_fork, that requirement (allows is false); null otherwise.", "properties": {"file": {"type": "string"}, "requirements": {"type": "array", "items": {"type": "string"}}, "allows": {"type": "boolean"}, "via": {"enum": ["requirement", "constraint"]}}},
                             "try": {"type": "string", "description": "From 0.15.0 on, kind none with reason uv_may_fork: the command that may fix it, uv lock --upgrade-package NAME (with --script PATH for a script's lock); run it in try_in, then run wheelgap again."},
@@ -530,7 +731,7 @@
                     "additionalProperties": {"type": "string", "description": "Keyed by filename, not by target label: why pip refuses that file."}
                 },
                 "unknown_reasons": {
-                    "description": "Present when a target is unknown for a reason other than a failed lookup: a Poetry 1.x poetry.lock checked without a pyproject.toml that declares the project's dependencies, where no dependency installs the package on that target, it has no wheel there, and Poetry installs it anyway if the project requires it directly; or a Poetry 1.x poetry.lock whose pyproject.toml requires the package on that target only under a marker or Python restriction wheelgap can't decide, where it has no wheel. Keyed by target label, as results is. Never empty: left out otherwise.",
+                    "description": "Present when a target is unknown for a reason other than a failed lookup: a version range or bare name whose newest release has no file there while an older release the range allows does, which pip falls back to; a Poetry 1.x poetry.lock checked without a pyproject.toml that declares the project's dependencies, where no dependency installs the package on that target, it has no wheel there, and Poetry installs it anyway if the project requires it directly; or a Poetry 1.x poetry.lock whose pyproject.toml requires the package on that target only under a marker or Python restriction wheelgap can't decide, where it has no wheel. Keyed by target label, as results is. Never empty: left out otherwise.",
                     "type": "object",
                     "additionalProperties": {"type": "string"}
                 }

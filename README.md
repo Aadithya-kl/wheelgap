@@ -11,13 +11,28 @@
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
 [![good first issues](https://img.shields.io/github/issues/wheelgap/wheelgap/good%20first%20issue?label=good%20first%20issues&color=7057ff)](https://github.com/wheelgap/wheelgap/labels/good%20first%20issue)
 
-**Find the Python dependencies that have no prebuilt wheel for your platform, before your Docker build does, and get the exact change that fixes each one.**
+**Stop your Python dependencies from running their own build code when you install them.**
 
-Point it at your lockfile and the platforms you ship to (ARM servers, Alpine images, Windows on ARM, Python 3.15, free-threaded 3.14t). It tells you which packages pip or uv will have to compile from source, and which can't be installed at all. With `--fix` it says how to close each gap: first the upgrade to an official release that has the wheel, with the command for your lockfile; then, only where you can't upgrade, an unofficial wheel from wheelgap's [gap wheel index](https://wheelgap.github.io/wheels/). Seeing `Failed building wheel` on Alpine or ARM? [Start here](https://wheelgap.github.io/wheelgap/failed-building-wheel/).
+When a package has no prebuilt wheel for your platform, pip and uv build it from source: that runs the package's `setup.py` or build backend on your machine, slows your Docker builds, and can fail on slim and Alpine images without a compiler. Point wheelgap at your lockfile and the platforms you ship to (ARM servers, Alpine images, Windows on ARM, Python 3.15, free-threaded 3.14t) and it tells you which packages will build. `wheelgap lockdown` then prints the uv or pip settings that refuse every build except the ones you can't avoid yet:
+
+```console
+$ uvx wheelgap@latest lockdown uv.lock -p 3.13 -t linux-x86_64,linux-aarch64,macos-arm64,win-amd64
+2 packages build from source when installed, running their own build code:
+  forbiddenfruit 0.1.4   builds on every target → allowed below
+  strict-no-cover 0.1.1  built from its git source → allowed below
+
+To stop every other package from building, add these keys to the [tool.uv] table in pyproject.toml (start the table if there isn't one):
+
+  no-build = true
+  no-binary-package = ["forbiddenfruit", "strict-no-cover"]
+...
+```
+
+That's pydantic-ai's 438-package lock (4 Dec 2026), and on Python 3.13 and those four platforms only 2 of its packages need to build. With `--fix`, wheelgap says how to close each gap: first the upgrade to an official release that has the wheel, with the command for your lockfile; then, only where you can't upgrade, an unofficial wheel from wheelgap's [gap wheel index](https://wheelgap.github.io/wheels/). Seeing `Failed building wheel` on Alpine or ARM? [Start here](https://wheelgap.github.io/wheelgap/failed-building-wheel/).
 
 ```console
 $ uvx wheelgap@latest requirements.txt -p 3.15 -t linux-x86_64,win-amd64 --fix
-wheelgap 0.14.0 · requirements.txt · 3 packages · Python 3.15
+wheelgap 0.18.0 · requirements.txt · 3 packages · Python 3.15
 
 package     version  linux-x86_64  win-amd64
 markupsafe  3.0.2    ● source      ● source
@@ -79,6 +94,9 @@ Run either one in a project directory. It finds `uv.lock`, `pylock.toml`, `poetr
 ```bash
 # Will my Alpine ARM image compile anything?
 wheelgap -p 3.13 -t alpine-arm64
+
+# Stop every package that doesn't have to from running its build code when you install
+wheelgap lockdown uv.lock -p 3.13 -t linux-x86_64,linux-aarch64
 
 # Is my stack ready for free-threaded Python 3.14?
 wheelgap -p 3.14t -t all
@@ -174,6 +192,12 @@ resolutions appear in separate rows, including in JSON, with `n/a` for targets u
 
 The docs cover [inputs and dependency selection](https://wheelgap.github.io/wheelgap/inputs/), [`--explain`](https://wheelgap.github.io/wheelgap/output/#explain), [the `--json` schema](https://wheelgap.github.io/wheelgap/output/#json), [every flag](https://wheelgap.github.io/wheelgap/cli/) and the [recipes](https://wheelgap.github.io/wheelgap/recipes/) for multi-arch images, monorepos and free-threading readiness.
 
+## Stop dependencies from running code at install
+
+Installing a package from source runs that package's own build code on your machine, the way an npm install script does. pnpm now refuses those scripts unless you allow them; uv and pip can refuse to build too (uv's `no-build`, pip's `--only-binary :all:`), but turning that on breaks any install that needs a build somewhere you ship. `wheelgap lockdown` works out which packages really have to build on your targets and prints the settings that refuse every other build (the example at the top).
+
+For a requirements file it prints `--only-binary :all:` and the `--no-binary` lines, in the order pip needs. A package with a wheel on some of your targets and a build on others can't be let through exactly, so it's named with `--fix`'s way out instead. `--lockdown-format env` (or `dockerfile`) prints a uv plan as environment variables for a CI job or a Dockerfile instead. Once the settings are in, `wheelgap --fail-on missing` in CI fails any change that adds an index package needing a build. A wheel-only install stops build code from running at install; it doesn't make a package safe. [Details](https://wheelgap.github.io/wheelgap/cli/#lockdown).
+
 ## Targets
 
 `-t all` checks the eight common native platforms (`linux-x86_64`, `linux-aarch64`, `musl-x86_64`, `musl-aarch64`, `macos-arm64`, `macos-x86_64`, `win-amd64`, `win-arm64`), and `-t everything` adds the armv7l, ppc64le, s390x, riscv64 and i686 Linux targets (glibc and musl) and `win32`. Pyodide (`-t pyodide`), iOS and Android (`-t mobile`) are checked when you name them. Aliases (`alpine`, `windows`) and Docker names (`linux/arm64`) work too, and `wheelgap --list-targets` lists them all.
@@ -199,14 +223,16 @@ jobs:
         with:
           fetch-depth: 0  # the base branch's lockfile is read from git
           persist-credentials: false
-      - uses: wheelgap/wheelgap@v0.14.0
+      - uses: wheelgap/wheelgap@v0.18.0
         with:
-          args: uv.lock -p 3.13 -t linux-x86_64,linux-aarch64  # your lockfile, Pythons and platforms
+          args: uv.lock -t linux-x86_64,linux-aarch64  # Python from .python-version; no such file? add -p 3.13
           compare-to: base  # fail only on gaps this pull request adds or makes worse
           comment: true  # one comment when something got worse, edited on later pushes
 ```
 
-A pull request fails only when it adds a package with a gap or makes one worse (a wheel that becomes a source build), for example a dependency bump that drops ARM wheels. Gaps your main branch already has don't fail anything, so there's nothing to `--ignore`: only the new or worse ones are listed on the run's summary page, and `comment: true` posts them on the pull request once, then edits that comment ([details and permissions](https://wheelgap.github.io/wheelgap/ci/#compare-to)). A pull request that changes nothing it checks passes with no comment. For a summary-only gate, drop `comment: true` and `pull-requests: write`. **After 0.14.0**, that's a low-noise gate for Renovate and Dependabot bumps: it fails only on a new or worse gap, and its one comment, edited on each push, gives each gap's fix as `--fix` would (the upgrade that has the wheel and what to run, else an unofficial gap wheel), then says resolved once a push fixes it ([the gate](https://wheelgap.github.io/wheelgap/ci/#pr-gate)).
+The Python comes from your project: a `.python-version` beside the lockfile, or `python` in `[tool.wheelgap]`. With a Dockerfile, use `args: uv.lock --dockerfile Dockerfile` instead, which takes the Python and platform from its base image. Either way, a pull request that only bumps the Python or the base image is checked on the new one. With neither, the step stops and says so. `-p 3.13` works too, but then a Python bump isn't seen.
+
+A pull request fails only when it adds a package with a gap or makes one worse (a wheel that becomes a source build), for example a dependency bump that drops ARM wheels, or a move to a Python they have no wheel for. Gaps your main branch already has don't fail anything, so there's nothing to `--ignore`: only the new or worse ones are listed on the run's summary page, and `comment: true` posts them on the pull request once, then edits that comment ([details and permissions](https://wheelgap.github.io/wheelgap/ci/#compare-to)). A pull request that changes nothing it checks passes with no comment. For a summary-only gate, drop `comment: true` and `pull-requests: write`. That's a low-noise gate for Renovate and Dependabot bumps: it fails only on a new or worse gap, and its one comment, edited on each push, gives each gap's fix as `--fix` would (the upgrade that has the wheel and what to run, else an unofficial gap wheel), then says resolved once a push fixes it ([the gate](https://wheelgap.github.io/wheelgap/ci/#pr-gate)).
 
 To check the whole lockfile instead, leave out `compare-to` and `comment` (and add `push` to `on:` to check your main branch too): the job then fails on every gap on a target you ship, and the gap table goes to the summary page (set `summary: false` to turn that off). For a release workflow, `dist: dist` runs `--dist` on the files about to be uploaded and fails when the release drops a platform's wheels. [CI](https://wheelgap.github.io/wheelgap/ci/) covers the Action, `--markdown`, `--junit`, `--sarif` and `--gitlab-code-quality` for GitLab merge request findings.
 
@@ -215,7 +241,7 @@ To check the whole lockfile instead, leave out `compare-to` and `comment` (and a
 ```yaml
 repos:
   - repo: https://github.com/wheelgap/wheelgap
-    rev: v0.14.0
+    rev: v0.18.0
     hooks:
       - id: wheelgap
 ```
@@ -250,7 +276,9 @@ wheelgap ships a **`check-wheels` skill** that teaches coding agents to run it, 
 /plugin install wheelgap@wheelgap
 ```
 
-**Codex, Cursor, GitHub Copilot and others:** copy [`integrations/claude-code/skills/check-wheels/`](integrations/claude-code/skills/check-wheels/) into your project's `.agents/skills/` folder. For a Cursor project rule instead, copy [`integrations/cursor/wheelgap.mdc`](integrations/cursor/wheelgap.mdc) to `.cursor/rules/`.
+**Codex, Cursor, GitHub Copilot and others:** run `npx skills add wheelgap/wheelgap`, or copy [`integrations/claude-code/skills/check-wheels/`](integrations/claude-code/skills/check-wheels/) into your project's `.agents/skills/` folder. For a Cursor project rule instead, copy [`integrations/cursor/wheelgap.mdc`](integrations/cursor/wheelgap.mdc) to `.cursor/rules/`.
+
+**In your project's `AGENTS.md`:** a [copy-paste block](docs/agents.md#for-your-projects-agentsmd) tells Codex, Copilot's coding agent, Cursor, Jules, Amp and other agents that read `AGENTS.md` to run wheelgap when they change dependencies, with nothing to install but uv.
 
 **As an MCP server:** `wheelgap-mcp` lets any agent that speaks the [Model Context Protocol](https://modelcontextprotocol.io/) call wheelgap as a tool, with read-only `check_package`, `check_lockfile`, `check_dockerfile`, `check_dist`, `diff_lockfiles`, `explain_install_failure`, `suggest_targets` and `list_targets` tools. For Claude Code:
 
@@ -312,9 +340,92 @@ Contributions are welcome, and pull requests usually get a review within hours.
 
 Questions are welcome in [Discussions](https://github.com/wheelgap/wheelgap/discussions).
 
-## Thanks
+## Contributors
 
-wheelgap is created and maintained by [@patrickballard](https://github.com/patrickballard), with a lot of help from these people. Thank you, all of you!
+wheelgap is created and maintained by [@patrickballard](https://github.com/patrickballard). These 79 people have had pull requests merged into wheelgap, [its tracker](https://github.com/wheelgap/tracker) or [the gap wheels](https://github.com/wheelgap/wheels). Thank you, all of you!
+
+<!-- Everyone with a merged pull request in wheelgap/wheelgap, wheelgap/tracker, wheelgap/wheels or wheelgap/wheelgap.github.io, by GitHub login, sorted case-insensitively. To refresh, run this, then update the count above:
+for r in wheelgap tracker wheels wheelgap.github.io; do gh pr list --repo wheelgap/$r --state merged --limit 1000 --json author --jq '.[].author | select(.is_bot|not) | .login'; done | grep -vx patrickballard | sort -fu
+-->
+[@200msEthan](https://github.com/200msEthan) ·
+[@Aaqibhafeezkhan](https://github.com/Aaqibhafeezkhan) ·
+[@AdityaSreevatsaK](https://github.com/AdityaSreevatsaK) ·
+[@amalsaidov](https://github.com/amalsaidov) ·
+[@amroquqa99-art](https://github.com/amroquqa99-art) ·
+[@An-2k5](https://github.com/An-2k5) ·
+[@arpanjot-coding](https://github.com/arpanjot-coding) ·
+[@ayushgupta-15](https://github.com/ayushgupta-15) ·
+[@benjibunbun](https://github.com/benjibunbun) ·
+[@bouhafara](https://github.com/bouhafara) ·
+[@chirag-gupta7](https://github.com/chirag-gupta7) ·
+[@chiragjangiir](https://github.com/chiragjangiir) ·
+[@cisheengai](https://github.com/cisheengai) ·
+[@CyberKun](https://github.com/CyberKun) ·
+[@Daiyuanranfeng](https://github.com/Daiyuanranfeng) ·
+[@dev-burnern](https://github.com/dev-burnern) ·
+[@dianatofficial](https://github.com/dianatofficial) ·
+[@Dikshant-Neupane](https://github.com/Dikshant-Neupane) ·
+[@draarivpatel-ui](https://github.com/draarivpatel-ui) ·
+[@duan-n2d](https://github.com/duan-n2d) ·
+[@durgaprasad-mr](https://github.com/durgaprasad-mr) ·
+[@emirhan8180](https://github.com/emirhan8180) ·
+[@enidchen0125](https://github.com/enidchen0125) ·
+[@fadiuniv1](https://github.com/fadiuniv1) ·
+[@fbirds5230](https://github.com/fbirds5230) ·
+[@Franky100-pig](https://github.com/Franky100-pig) ·
+[@GabrielVarao](https://github.com/GabrielVarao) ·
+[@Golden007-prog](https://github.com/Golden007-prog) ·
+[@Gorkem-Taha](https://github.com/Gorkem-Taha) ·
+[@gouthm04](https://github.com/gouthm04) ·
+[@H0ozsed](https://github.com/H0ozsed) ·
+[@Himanshu-Sharma12](https://github.com/Himanshu-Sharma12) ·
+[@HiZhenyu](https://github.com/HiZhenyu) ·
+[@jamesyshd19-cmyk](https://github.com/jamesyshd19-cmyk) ·
+[@jay23606](https://github.com/jay23606) ·
+[@jwalith4418-Mj](https://github.com/jwalith4418-Mj) ·
+[@khizer-flow](https://github.com/khizer-flow) ·
+[@kragent66-glitch](https://github.com/kragent66-glitch) ·
+[@kunalkshah1](https://github.com/kunalkshah1) ·
+[@kushaldave002](https://github.com/kushaldave002) ·
+[@LetMeSleep8h](https://github.com/LetMeSleep8h) ·
+[@Lorenzo-grt](https://github.com/Lorenzo-grt) ·
+[@m94azm](https://github.com/m94azm) ·
+[@MAD1IZJOD](https://github.com/MAD1IZJOD) ·
+[@mamoun123121314](https://github.com/mamoun123121314) ·
+[@mitali4410](https://github.com/mitali4410) ·
+[@moelomda](https://github.com/moelomda) ·
+[@Mr45401](https://github.com/Mr45401) ·
+[@Mugunth007](https://github.com/Mugunth007) ·
+[@Nandaninaulaa](https://github.com/Nandaninaulaa) ·
+[@Niranjan-cyber](https://github.com/Niranjan-cyber) ·
+[@nodearray](https://github.com/nodearray) ·
+[@nxxis](https://github.com/nxxis) ·
+[@O1sumitkumar](https://github.com/O1sumitkumar) ·
+[@P-r-e-m-i-u-m](https://github.com/P-r-e-m-i-u-m) ·
+[@preetamvr1595](https://github.com/preetamvr1595) ·
+[@qiaobochi040726-source](https://github.com/qiaobochi040726-source) ·
+[@Rainyyyyyyy111](https://github.com/Rainyyyyyyy111) ·
+[@RIC646](https://github.com/RIC646) ·
+[@rohan4naik](https://github.com/rohan4naik) ·
+[@RohanVolety](https://github.com/RohanVolety) ·
+[@s1reyash](https://github.com/s1reyash) ·
+[@Sakibpedia](https://github.com/Sakibpedia) ·
+[@sandeshbagmare](https://github.com/sandeshbagmare) ·
+[@sarankumar1325](https://github.com/sarankumar1325) ·
+[@SatriaBagusNurhadianto](https://github.com/SatriaBagusNurhadianto) ·
+[@Seyamalam](https://github.com/Seyamalam) ·
+[@shounakjoshi88-a11y](https://github.com/shounakjoshi88-a11y) ·
+[@Sonike](https://github.com/Sonike) ·
+[@sundaysebasidian-byte](https://github.com/sundaysebasidian-byte) ·
+[@Swarneil1905](https://github.com/Swarneil1905) ·
+[@tyza66](https://github.com/tyza66) ·
+[@Vansh170707](https://github.com/Vansh170707) ·
+[@Vansh300901](https://github.com/Vansh300901) ·
+[@Vietpr](https://github.com/Vietpr) ·
+[@volt69506-eng](https://github.com/volt69506-eng) ·
+[@X6M-Work](https://github.com/X6M-Work) ·
+[@YSWFelicity](https://github.com/YSWFelicity) ·
+[@YVTOMAZ](https://github.com/YVTOMAZ)
 
 [![wheelgap's contributors](https://contrib.rocks/image?repo=wheelgap/wheelgap)](https://github.com/wheelgap/wheelgap/graphs/contributors)
 

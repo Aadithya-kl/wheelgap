@@ -99,6 +99,13 @@ class Package:
     registry: str | None = None
     # The index picked `version` (an unpinned or ranged requirement): it isn't a pin from the input.
     version_from_index: bool = False
+    # With version_from_index: the files of the other releases the range (or a bare name) allows for this Python,
+    # which pip falls back to on a target the picked one has no file for (#929). None: not known.
+    # Not compared: it's filtered by each Python's Requires-Python, and two Pythons that pick the same release with
+    # the same files are one row (pypi._resolve_pythons) whatever older releases they could fall back to.
+    older_files: list[str] | None = field(default=None, repr=False, compare=False)
+    # The input package keeps per-Python fallback data when equal picked releases share a report row.
+    older_files_by_python: dict[str, list[str] | None] = field(default_factory=dict, repr=False, compare=False)
     # uv.lock / pylock.toml: the sdist's URL and sha256, as the lock records them (for --build-info).
     sdist_url: str | None = None
     sdist_sha256: str | None = None
@@ -151,6 +158,8 @@ class Package:
     # The empty set marks the package for targets where a line's marker can't be decided (or a set no package has).
     marker_group: MarkerGroup | None = None
     marker_sets: frozenset[frozenset[int]] = frozenset()
+    # Resolve unpinned requirements using uv's release selection rules instead of pip's.
+    uv_resolution: bool = False
 
     def __post_init__(self) -> None:
         # A name that is a credential (a pasted ghp_..., pypi-... token) would reach every output: never read as one.

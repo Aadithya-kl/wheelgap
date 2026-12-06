@@ -1,13 +1,15 @@
 # wheelgap
 
-**Find the Python dependencies that have no prebuilt wheel for your target platform, before your Docker build does.**
+**Stop your Python dependencies from running their own build code when you install them.**
 
 Point it at your lockfile and the platforms you ship to (ARM servers, Alpine images, Windows on ARM, free-threaded
-Python 3.14t). It tells you which packages pip or uv will have to compile from source, and which can't be installed at
-all.
+Python 3.14t). It tells you which packages pip or uv will have to compile from source, running the package's own
+build code on your machine, and which can't be installed at all. [`wheelgap lockdown`](cli.md#lockdown) prints the uv
+or pip settings that refuse every build except the ones you can't avoid yet.
 
 ```bash
 uvx wheelgap@latest uv.lock -p 3.13 -t linux-aarch64,musl-aarch64
+uvx wheelgap@latest lockdown uv.lock -p 3.13 -t linux-aarch64,musl-aarch64
 ```
 
 <aside class="wg-try" aria-labelledby="try-in-your-browser">
@@ -18,7 +20,7 @@ uvx wheelgap@latest uv.lock -p 3.13 -t linux-aarch64,musl-aarch64
 
 <!-- sample: uvproj -p 3.13 -t linux-aarch64,musl-aarch64 -->
 ```text
-wheelgap 0.14.0 · uv.lock · 5 packages · Python 3.13
+wheelgap 0.18.0 · uv.lock · 5 packages · Python 3.13
 
 package                  version  linux-aarch64  musl-aarch64
 fastlib                  2.0.0    ● source       ● source
@@ -54,7 +56,7 @@ Run with --fix for a way out: an upgrade where a newer release has the wheel, el
 
 ## Versions
 
-These pages describe wheelgap on the `main` branch. Anything marked **after 0.14.0** isn't in a release on PyPI yet;
+These pages describe wheelgap on the `main` branch. Anything marked **after 0.18.0** isn't in a release on PyPI yet;
 the [changelog](https://github.com/wheelgap/wheelgap/blob/main/CHANGELOG.md) lists it under "Unreleased". Check
 `uvx wheelgap@latest --help` for the flags the released version has.
 

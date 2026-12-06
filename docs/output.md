@@ -25,7 +25,7 @@ Add `set -o pipefail` when you pipe the output, so input errors still fail.
 
 <!-- sample: uvproj -p 3.13 -t linux-aarch64,musl-aarch64 -->
 ```text
-wheelgap 0.14.0 · uv.lock · 5 packages · Python 3.13
+wheelgap 0.18.0 · uv.lock · 5 packages · Python 3.13
 
 package                  version  linux-aarch64  musl-aarch64
 fastlib                  2.0.0    ● source       ● source
@@ -227,6 +227,17 @@ rpds-py 0.27.0 on musl-armv7l: ● source
   `flit_core.buildapi` (from `flit-core` or `flit`), `flit.buildapi` (from `flit`), or `poetry.core.masonry.api`
   (from `poetry-core`, without a `build` script). Without a `build-backend`, pip uses setuptools, which can compile
   anything; an in-tree backend (`backend-path`) is named as such.
+- When a `.tar.gz` sdist passes its checks, builds with a plain backend and plain build tools only (setuptools,
+  hatchling, flit-core or flit, poetry-core or pdm-backend, with wheel, setuptools-scm, hatch-vcs or
+  hatch-fancy-pypi-readme), and has no `backend-path`, no Poetry `build` script, no Hatch or PDM build hook (nor a
+  `hatch.toml`), no command class or `ext-modules` (in `pyproject.toml` or `setup.cfg`), no compiled-language
+  source, header or template files, prebuilt binaries or build manifests (`Cargo.toml`, `CMakeLists.txt`,
+  `meson.build`, `binding.gyp`), no bundled archive, and no `setup.py` that builds an extension (`ext_modules`,
+  `Extension`, `cffi_modules`, `cythonize`, ...), defines a class, imports anything but setuptools and a few
+  standard modules, or starts code or a process (`exec`, `subprocess`, `os.system`, `spawn`), `--explain
+  --build-info` also notes `no compiled-language files in the sdist`
+  unless `--notes` already has a build lab verdict or `no compiler` already applies. A `.zip` or refused sdist says
+  nothing, and `source` stays `source`.
 - With `--fix`, a gap with no fix on a Linux target that builds from source also says which distro packages provide
   those needs (only a Rust toolchain, CMake and a C/C++ compiler are mapped; `--explain` isn't needed for this):
 
@@ -236,16 +247,21 @@ rpds-py 0.27.0 on musl-armv7l: ● source
       to build it from source on musl-armv7l, it needs at least a C/C++ compiler: apk add --no-cache build-base on Alpine (and python3-dev with the distro's own Python); these are build tools only: libraries the package links against (e.g. libxml2 and libxslt for lxml) aren't named
   ```
 
-  `musl-*` targets get Alpine's `apk add --no-cache` (`build-base`, `cmake`, `cargo`) and `linux-*` targets Debian's
-  and Ubuntu's `apt-get update && apt-get install -y` (`build-essential`, `cmake`, `cargo`), so the command runs as
-  it stands in a fresh image such as `python:3.13-slim`, which has no apt package lists. The `python:*` images
-  already have the Python headers; the distro's own Python needs `python3-dev`, which is named for a Rust build too,
-  since one can compile C through cffi as well (cryptography does). A distro's Rust can be older than a crate needs,
-  so a Rust build also names [rustup](https://rustup.rs). It's "at least": these are build tools only, and a library
-  the build links to (libxml2 and libxslt for lxml, BLAS, OpenSSL, libffi) isn't in `[build-system]` and isn't
-  named. Nor is the distro's own build of the package (`apk add py3-numpy`) suggested, since it installs for the
-  distro's Python only. Fedora and RHEL (`dnf`) aren't covered yet. `--json --fix` gives the same as
-  `build_packages` in the cell's [`fix`](#fix).
+  `musl-*` targets get Alpine's `apk add --no-cache` (`build-base`, `cmake`, `cargo`). x86_64, aarch64, ppc64le and
+  s390x `linux-*` targets at glibc 2.28 or 2.34 (`--distro rhel-8`, `rhel-9`, `rocky-8`/`9`, `alma-8`/`9`,
+  `amazonlinux-2023`, or `--glibc 2.28`/`2.34`) get RHEL's and Amazon Linux's `dnf install -y` (`gcc`, `gcc-c++`,
+  `make`, `cmake`, `cargo`; the `-minimal` images have `microdnf` instead). That's a guess from the glibc floor, so a
+  Debian 10 target at 2.28 gets it too. Other `linux-*` targets get Debian's and Ubuntu's `apt-get update && apt-get
+  install -y` (`build-essential`, `cmake`, `cargo`), so the command runs as it stands in a fresh image such as
+  `python:3.13-slim`, which has no apt package lists. The `python:*` images already have the Python headers; the
+  distro's own Python needs `python3-dev` (on RHEL and Amazon Linux, `python3-devel` for the default python3 and the
+  target Python's own package, such as `python3.12-devel`, otherwise), which is named for a Rust build too, since
+  one can compile C through cffi as well (cryptography does). A distro's
+  Rust can be older than a crate needs, so a Rust build also names [rustup](https://rustup.rs). It's "at least": these
+  are build tools only, and a library the build links to (libxml2 and libxslt for lxml, BLAS, OpenSSL, libffi) isn't
+  in `[build-system]` and isn't named. Nor is the distro's own build of the package (`apk add py3-numpy`) suggested,
+  since it installs for the distro's Python only. `--json --fix` gives the same as `build_packages` in the cell's
+  [`fix`](#fix).
 - With `--json --explain --build-info`, each package gets `build_requires`: the same requirements, normalized
   (`["maturin<2.0,>=1.9"]`), or `null` when there's no source build or no answer. When build info is off for the
   whole run (see below), the key is left out.
@@ -529,8 +545,10 @@ values have `kind` and that kind's keys:
   `null`, or `wheel`, `url`, `sha256` and `unofficial: true`);
 - `"gap_wheel"`: `wheel`, `url`, `sha256` and `unofficial: true`;
 - `"none"`: `reason` (`no_newer_release`, `loses_wheel`, `uv_may_fork`, `not_looked_up`, `no_binary` or, with
-  `--deps`, `held_back`: another package in the resolved tree requires a range that rules out the newer release
-  with the wheel), `abi3_only` and `build_packages` (`null`, or with [`--build-info`](#build-info) the distro
+  `--deps` or for a `uv.lock`, `held_back`: another package in the resolved tree or the lock requires a range that rules out the newer release
+  with the wheel; for a `uv.lock`, only when that package can't be upgraded with it, or the release of the gap
+  package uv would land on with it has no wheel there, as [`--fix`](cli.md#fix) describes; otherwise the fix is an
+  `upgrade` to that release, whose `how` names both), `abi3_only` and `build_packages` (`null`, or with [`--build-info`](#build-info) the distro
   packages to build it from source: `distro`, `command`, `packages`, `needs` and `distro_python`). With
   `loses_wheel` or `uv_may_fork`, also what the text's line says: `drops` (`null`, or the nearest newer release with
   the wheel, `version`, and the `targets` it has no wheel for that the checked release has one for), `blocked`
@@ -547,6 +565,16 @@ values have `kind` and that kind's keys:
 The top-level `fix_summary` counts them: `{"gaps": 6, "upgrade": 4, "gap_wheel": 2, "none": 0, "not_looked_up": 0,
 "uv_may_fork": 0}`, where `none` counts only the gaps with no known fix and `gaps` is the sum of the other five. `gap_wheels` still
 lists every cell a gap wheel fills, the fallback ones too.
+
+The top-level `fix_commands` list groups official upgrade advice by input. Each entry includes `source`,
+`packages`, `targets`, `expect` (package, minimum version and affected target labels), `edits` (absolute `file`,
+the requirement `from` and `to`, as in `fix`'s `edits`, and `script`: whether it is in a script block), and the
+plain-text `advice`.
+When exact steps are known, `command` is an argument array, `cwd` is the absolute working directory,
+and `then` contains subsequent argument arrays (such as uv sync). Apply the edits first, verify the
+expected release on each affected target before subsequent steps, and rerun wheelgap. If the working
+directory, prerequisites or installer options are uncertain, there is a `reason` instead of a command.
+The list never supplies a gap-wheel installation command and never executes anything.
 
 With `--json --explain --fix`, each package also gets `gap_wheel`: an object keyed by target label (only the targets a
 gap wheel fills, so `{}` when none does) whose values have `wheel`, `url` and `sha256`, and `install` (the pip command)
@@ -579,10 +607,12 @@ check, each with its `file` and `why` (`[]` in the usual case), and `other_requi
 `compiled`, whether it looks like `pip-compile`, `uv pip compile` or `uv export` output that pins everything (a hint
 for which to check next, never used to choose; those come first), and `[]` otherwise. The key is absent when no input was a directory. See
 [Which file is read](inputs.md#which-file-is-read).
-`from_log_notes` (**after 0.14.0**; with [`--from-log`](cli.md#from-log) only, `[]` in the usual case) lists each
+`from_log_notes` (with [`--from-log`](cli.md#from-log) only, `[]` in the usual case) lists each
 failed package checked at its latest release because the log doesn't name its version, one object each: `name`,
-`version` (the release checked), `kind` (`latest`) and the `message` the note on stderr has. `--markdown` adds the same
-message as a `> **Note:**` line.
+`version` (the release checked), `kind` (`latest`) and the `message` the note on stderr has. When `-p` or `-t` wasn't
+given, it starts with one `{"kind": "assumed-target", "message": ...}` object (no `name` or `version`) whose `message`
+is the stderr note saying which Python and platform were checked and where each came from (the log, or this machine).
+`--markdown` adds each message as a `> **Note:**` line.
 `dockerfile_notes` lists what a `--dockerfile` answer leaves out, one object each: the `dockerfile`
 path as given, the `line` it is about (or `null`), a `kind` to match on and the `message` the note on stderr has.
 The kinds: `image-not-read` (`-p` and `-t` stood in for an [image wheelgap can't read](cli.md#dockerfile));
@@ -591,7 +621,7 @@ The kinds: `image-not-read` (`-p` and `-t` stood in for an [image wheelgap can't
 because it installs no Python packages with pip or uv (`system-packages`, `shell`, `programs`, `venv`,
 `cache-mounts`, `copy-from`, `installer-tools`), with `line` `null` and the line numbers in `lines`; `arg-unset` (an
 `ARG PIP_...` with no default, read as unset); `system-python-packages` (system package commands on `lines`
-install Python packages, which pip may keep instead of fetching a requirement); and, after 0.14.0, `kept-version`
+install Python packages, which pip may keep instead of fetching a requirement); and `kept-version`
 (an unpinned requirement of the install on `line` that an earlier install line already put in the image, which pip
 keeps if it satisfies the requirement). The key is absent when there is
 nothing to say.
@@ -639,9 +669,11 @@ mapped to the reason, as in `{"agent_client_protocol-0.11.1-py3-none-any.whl": "
 `results` are still uv's. See [uv.lock](inputs.md#uvlock).
 
 A package that is `unknown` on a target for a reason other than a failed lookup gets `unknown_reasons`, with or
-without `--explain`: each such target mapped to why. For now that's a Poetry 1.x `poetry.lock` checked without a
-`pyproject.toml` that declares the project's dependencies, or one whose project requires the package there only under a
-marker or Python restriction wheelgap can't decide; see [poetry.lock](inputs.md#poetrylock).
+without `--explain`: each such target mapped to why. That's a version range or bare name whose newest release has no
+file there while an older release the range allows does, which pip falls back to (see
+[differences](differences.md#version-ranges)); a Poetry 1.x `poetry.lock` checked without a `pyproject.toml` that
+declares the project's dependencies; or one whose project requires the package there only under a marker or Python
+restriction wheelgap can't decide (see [poetry.lock](inputs.md#poetrylock)).
 
 If an input can't be read (a missing lockfile, an unknown target, a bad `[tool.wheelgap]` value), `--json` prints an
 error object on stdout instead of results, next to the usual `wheelgap: error:` line on stderr and exit code 2:
@@ -672,7 +704,7 @@ wheels go in a collapsed section.
 ```markdown
 ### wheelgap: 3 of 5 packages have gaps
 
-wheelgap 0.14.0 · `uv.lock` · 5 packages · Python 3.13
+wheelgap 0.18.0 · `uv.lock` · 5 packages · Python 3.13
 
 | package | version | linux-aarch64 | musl-aarch64 |
 | --- | --- | --- | --- |

@@ -89,6 +89,24 @@ uv run --with pip python scripts/check_projects.py manifest CORPUS_DIR -o manife
 uv run --with pip python scripts/check_projects.py run manifest.json -o results           # compare them all
 ```
 
+### Whole-project agreement benchmark (1 December 2026)
+
+The [original corpus pins](https://github.com/wheelgap/wheelgap/issues/798#issuecomment-7316555430) specify 98 inputs from 96 public repositories (82 uv locks, 8 Poetry locks and 8 pinned requirements files). The [rerun for #798](https://github.com/AdityaSreevatsaK/wheelgap/actions/runs/46713958131) used wheelgap at `e4e6aab85c00`, uv 0.13.10, pip 26.3 (CPython 3.14), Poetry 2.5.2 and poetry-plugin-export 1.10.2, with the script's default targets and own-Python selection. All 98 inputs were recovered at the specified commits. TradingAgents-CN was checked separately and excluded because uv refused its stale lock (missing workspace member `tradingagents-cn-pro`).
+
+| Comparison | Package cells compared | Agreed | Disagreed | Not compared |
+| --- | ---: | ---: | ---: | ---: |
+| uv.lock vs uv sync (all) | 145,219 | 145,219 | 0 | 193 |
+| uv.lock vs uv sync (default) | 96,123 | 96,123 | 0 | 62 |
+| poetry.lock vs poetry export (all) | 5,378 | 5,378 | 0 | 0 |
+| poetry.lock vs poetry export (default) | 3,530 | 3,530 | 0 | 192 |
+| requirements vs pip | 2,802 | 2,802 | 0 | 126 |
+| requirements vs uv pip compile | 2,846 | 2,846 | 0 | 6 |
+| Total | 255,898 | 255,898 | 0 | 579 |
+
+The counts sum both selection modes and referees, not distinct packages. The report has 434 additional target-level cells (56 agreements and 378 not compared), outside the package agreement rate; the separate TradingAgents-CN check adds 24 uncomparable target-level cells. Of the 81 uv locks included in the full run, two (claude-seo and Textual's) produced no cells, so the report counts 79 `uv.lock` inputs. The full run exited with code 2, which the script uses when a check fails: Poetry refused the stale locks in mem0 and diagrams (48 target-level cells, already documented in [#829](https://github.com/wheelgap/wheelgap/pull/829)). Every comparison that did run agreed.
+
+For the six inputs named in [#798](https://github.com/wheelgap/wheelgap/issues/798), the newer uv compared 17,942 package cells in Airflow, 6,166 in MLflow and 1,960 in DSPy, all agreeing (26,068 in total). Free Claude Code pins Python 3.14.10 exactly: neither default Python target is allowed, and the minor-version own-Python selection does not add that exact patch release. Hermes Agent's `requires-python` (`>=3.11,<3.15`) admits 3.13, so the own-Python selection adds no 3.14 target; its uv `environments` start at 3.14, so uv and wheelgap both refuse the 3.13 targets, and 3.15 is outside `requires-python`. Neither produces a package-level comparison under the benchmark's target selection. TradingAgents-CN remains excluded as described above.
+
 ## Questions
 
 Ask in [Discussions → Q&A](https://github.com/wheelgap/wheelgap/discussions/categories/q-a). No question is too basic.

@@ -1,10 +1,21 @@
 {
   "name": "wheelgap",
+  "version": "0.18.0",
   "description": "Check whether a Python project's dependencies have prebuilt wheels for the platforms it ships to, with wheelgap.",
   "author": {
     "name": "wheelgap",
     "url": "https://github.com/wheelgap"
   },
   "homepage": "https://github.com/wheelgap/wheelgap",
-  "license": "MIT"
+  "license": "MIT",
+  "keywords": [
+    "python",
+    "wheels",
+    "pip",
+    "uv",
+    "docker",
+    "arm64",
+    "alpine",
+    "build-failure"
+  ]
 }

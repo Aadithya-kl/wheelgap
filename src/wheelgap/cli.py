@@ -15,18 +15,18 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
-import packaging
+import packaging.tags
 from packaging.markers import InvalidMarker, Marker
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.utils import canonicalize_name
 
-from . import __version__, cache, condaforge, fix, gapwheels, origin, piwheels
+from . import __version__, cache, condaforge, fix, gapwheels, lockdown, origin, piwheels
 from . import cutoff as upload_cutoffs
 from . import notes as tracker
 from . import suggest as release_suggest
 from .api import explain_issues_urls, running_python
 from .badge import write_badge
-from .build import BuildInfo, describe, lookup_all, requires_for, shown
+from .build import BuildInfo, describe, lookup_all, no_compiled_files, requires_for, shown
 from .check import (
     CELL,
     EXPLAIN_LIMIT,
@@ -62,7 +62,15 @@ from .dockerfile import (
     read_dockerfile,
 )
 from .github import github_annotations, relative_path, workflow_command
-from .install_log import LATEST_NOTE, failed_builds, log_source, ran_on_pypy, read_log
+from .install_log import (
+    LATEST_NOTE,
+    failed_builds,
+    log_install_target,
+    log_source,
+    ran_on_pypy,
+    read_log,
+    uv_failed_names,
+)
 from .junit import write_junit
 from .logsafe import guarded_output, write_command
 from .offline import require_offline, undo_offline
@@ -173,6 +181,62 @@ def version_string() -> str:
         f"wheelgap {__version__} (packaging {packaging.__version__}, "
         f"{platform.python_implementation()} {platform.python_version()}{suffix})"
     )
+
+
+_PLATFORM_TAG_ARCHES = (
+    "x86_64",
+    "aarch64",
+    "arm64",
+    "amd64",
+    "armv7l",
+    "ppc64le",
+    "s390x",
+    "riscv64",
+    "i686",
+)
+
+
+def _arch_from_platform_tag(tag: str) -> str | None:
+    """The architecture at the end of a packaging tag (`linux_x86_64`, `manylinux_2_41_x86_64`)."""
+    for arch in _PLATFORM_TAG_ARCHES:
+        if tag == arch or tag.endswith("_" + arch):
+            return arch
+    return None
+
+
+def running_platform() -> str:
+    """The wheelgap platform this interpreter runs on, e.g. `linux-x86_64`, `musl-aarch64`, `macos-arm64`, `win-amd64`.
+
+    Uses `packaging.tags.platform_tags()` so the result follows the interpreter (32-bit Python on 64-bit Windows is
+    `win32`, musl is `musl-*`), not the native CPU.
+    """
+    tags = list(packaging.tags.platform_tags())
+    musl = any(tag.startswith("musllinux_") for tag in tags)
+    for tag in tags:
+        if tag == "win32":
+            return "win32"
+        if tag.startswith("win_"):
+            name = "win-" + tag.removeprefix("win_")
+            if name in PLATFORMS:
+                return name
+        if tag.startswith("macosx_"):
+            arch = _arch_from_platform_tag(tag)
+            mac = {"arm64": "macos-arm64", "x86_64": "macos-x86_64"}.get(arch) if arch else None
+            if mac is not None:
+                return mac
+        if musl and tag.startswith("musllinux_"):
+            family = "musl"
+        elif not musl and tag.startswith(("linux_", "manylinux_")):
+            family = "linux"
+        else:
+            continue
+        arch = _arch_from_platform_tag(tag)
+        if arch is None:
+            continue
+        name = f"{family}-{arch}"
+        if name in PLATFORMS or name in ALIASES:
+            return ALIASES.get(name, name)
+    raise TargetError(f"can't tell this interpreter's platform ({', '.join(tags[:3]) or sys.platform}); pass -t")
 
 
 def make_parser() -> argparse.ArgumentParser:
@@ -303,7 +367,8 @@ def make_parser() -> argparse.ArgumentParser:
         "--from-log",
         metavar="FILE",
         help="read the packages a failed pip, uv, Poetry or PDM install couldn't build from its log FILE (- for stdin) "
-        "and check them with --explain --suggest; needs -p and -t (or --dockerfile) for where the install ran",
+        "and check them with --explain --suggest; without -p/-t, the Python and platform come from the log "
+        "(or this machine), or pass --dockerfile",
     )
     p.add_argument("--all", action="store_true", help="show every package, not just the ones with gaps")
     p.add_argument("--explain", action="store_true", help="for each gap, list the wheels that were rejected and why")
@@ -368,6 +433,20 @@ def make_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="with --fix, print only the configuration that installs the gap wheels, for one uv.lock, requirements "
         "file or package names (other inputs are refused); it never writes to your project",
+    )
+    p.add_argument(
+        "--lockdown",
+        action="store_true",
+        help="instead of the table, print the settings that stop packages from building from source at install time "
+        "(uv's no-build, pip's only-binary), naming only the packages that must still build, for one uv.lock or "
+        "requirements file (also `wheelgap lockdown ...`); turns on --fix unless offline",
+    )
+    p.add_argument(
+        "--lockdown-format",
+        choices=["env", "dockerfile"],
+        help="with --lockdown, print the plan as uv's environment variables instead of settings-file lines: plain "
+        "KEY=value lines for a CI job's environment (env) or ENV KEY=value lines for a Dockerfile (dockerfile); "
+        "takes a uv.lock, not a requirements file",
     )
     p.add_argument(
         "-q",
@@ -888,6 +967,15 @@ def render_explain(
         info = (build_info or {}).get(id(r.package))
         sources = source_targets(r, targets)
         needs = describe(info, sources) if info and sources else None
+        lab = (builds or {}).get(id(r), [])
+        lab_targets = {t for t, _ in lab}
+        pure = bool(
+            info
+            and sources
+            and no_compiled_files(info, sources)
+            and not (needs and needs.startswith("no compiler"))
+            and not any(b.outcome != "built" or (b.extensions or 0) > 0 for _, b in lab)
+        )
         ask = (issues_urls or {}).get(id(r.package))  # once per release, under its first gap
         gap_wheel = filled.get(id(r))  # once per release, under its first filled target
         unsure = [t for t in targets if t in r.unknown_reasons and t not in r.ignored]
@@ -904,6 +992,9 @@ def render_explain(
             if needs and r.results[t] == Status.SOURCE:  # once per release, under its first source cell
                 out.append(f"  build needs: {needs}")
                 needs = None
+            if pure and r.results[t] == Status.SOURCE and t not in lab_targets:
+                out.append("  no compiled-language files in the sdist")
+                pure = False
             if r.package.install_policy:
                 out.append(f"  install policy: {r.package.install_policy}")
             lines = explain_lines(
@@ -1057,6 +1148,7 @@ def report_json(
     directory_inputs: list[dict[str, object]] | None = None,
     image_unread: bool = False,
     from_log_notes: list[dict[str, str]] | None = None,
+    lockdown_plan: dict[str, object] | None = None,
 ) -> str:
     multi_py = len({t.python for t in targets}) > 1
     gaps = [r for r in rows if not r.ok]
@@ -1135,7 +1227,9 @@ def report_json(
             }
             if build_info is not None:  # --build-info: what the sdist requires, on the targets that build it
                 info, sources = build_info.get(id(r.package)), source_targets(r, targets)
-                out["build_requires"] = [shown(q) for q in requires_for(info, sources)] if info and sources else None
+                out["build_requires"] = (
+                    [shown(q) for q in requires_for(info, sources)] if info and info.has_pyproject and sources else None
+                )
             if suggestions is not None and (found := suggestions.get(id(r.package))) is not None:
                 # --suggest: by gap target, the release it names; a target with no newer wheel is left out.
                 out["suggest"] = {
@@ -1176,6 +1270,7 @@ def report_json(
         report["gap_wheels"] = gapwheels.to_json(gap_wheels, multi_py, fix.alternatives(fix_cells or []))
     if fix_cells is not None:  # --fix: how many gap cells an upgrade, a gap wheel or nothing fixes
         report["fix_summary"] = fix.counts(fix_cells)
+        report["fix_commands"] = fix.commands_json(fix_cells, multi_py)
     if dockerfile_inputs is not None:
         report["dockerfile_inputs"] = dockerfile_inputs
     if dockerfile_notes:
@@ -1186,8 +1281,10 @@ def report_json(
         report["dockerfile_warnings"] = dockerfile_warnings
     if directory_inputs:  # an input was a directory: the file read from each, and why
         report["directory_inputs"] = directory_inputs
-    if from_log_notes is not None:  # --from-log: a failed package checked at a version the log doesn't name
+    if from_log_notes is not None:  # --from-log: what it assumed, and versions the log doesn't name
         report["from_log_notes"] = from_log_notes
+    if lockdown_plan is not None:  # --lockdown: the settings, and what they allow or can't
+        report["lockdown"] = lockdown_plan
     return json.dumps(report, indent=2)
 
 
@@ -2084,6 +2181,7 @@ def gap_wheel_fills(
     index_how: str,
     quiet: bool,
     *,
+    asked_by: str = "--fix",
     read_cache: bool = True,
     write_cache: bool = True,
 ) -> list[gapwheels.Fill]:
@@ -2092,16 +2190,28 @@ def gap_wheel_fills(
     packages come from another index. A cached list (cache.GAP_WHEELS_MAX_AGE) answers when it fills at least one of
     this run's gaps, or when it fills none and was saved less than cache.GAP_WHEELS_RECHECK_AGE ago; otherwise the list
     is fetched once more before saying none fits, since new wheels are published most days. Notes on stderr say when
-    it wasn't read, couldn't be (or couldn't be refreshed), or that nothing on the list fetched at a given time fits."""
+    it wasn't read, couldn't be (or couldn't be refreshed), or that nothing on the list fetched at a given time fits.
+
+    `asked_by`: who turned the lookup on, so the notes name it: "--fix", or "lockdown", which turns --fix on itself
+    (#930). Under lockdown, "nothing on the list fits" isn't printed: its plan already gives each package's way out,
+    and the note would be the first thing a user sees about a flag they never passed. The answer itself is the same,
+    so lockdown's --json still has every package's gap wheel fix."""
     other = origin.other_index(index_url)
     if other is not None:
         if not quiet:
             how = index_how if other == "--index-url" else other
-            print(
-                f"wheelgap: note: --fix is off with {how}: packages may come from another index, "
-                "so the gap wheel list wasn't read",
-                file=sys.stderr,
-            )
+            if asked_by == "--fix":
+                print(
+                    f"wheelgap: note: --fix is off with {how}: packages may come from another index, "
+                    "so the gap wheel list wasn't read",
+                    file=sys.stderr,
+                )
+            else:
+                print(
+                    f"wheelgap: note: {asked_by} won't read the gap wheel list with {how}: "
+                    "packages may come from another index",
+                    file=sys.stderr,
+                )
         return []
     candidates, wanted, source_of, private = gap_wheel_candidates(gaps, targets, sources, index_url)
     # Only those the origin rule turned away: a --no-binary package wouldn't use a wheel anyway.
@@ -2114,7 +2224,7 @@ def gap_wheel_fills(
         # Without it, a run that couldn't check these would read as "no gap wheel fits them".
         names = ", ".join(dict.fromkeys(unchecked))
         print(
-            f"wheelgap: note: --fix didn't check {names}: wheelgap can't tell they come from PyPI "
+            f"wheelgap: note: {asked_by} didn't check {names}: wheelgap can't tell they come from PyPI "
             "(see how-it-works.md#pypi-origin), so the gap wheel index isn't suggested for them",
             file=sys.stderr,
         )
@@ -2129,10 +2239,10 @@ def gap_wheel_fills(
                 if fills:
                     return fills
                 if saved_time is not None and cache._now() - saved_time < cache.GAP_WHEELS_RECHECK_AGE:
-                    if not quiet:
+                    if not quiet and asked_by == "--fix":
                         time_str = datetime.datetime.fromtimestamp(saved_time, datetime.UTC).strftime("%H:%M UTC")
                         print(
-                            f"wheelgap: note: --fix: no wheel on the gap wheel list fetched at {time_str} "
+                            f"wheelgap: note: {asked_by}: no wheel on the gap wheel list fetched at {time_str} "
                             "fills these gaps",
                             file=sys.stderr,
                         )
@@ -2144,19 +2254,22 @@ def gap_wheel_fills(
                 # the note a run that couldn't ask it would read as "no gap wheel fits".
                 time_str = datetime.datetime.fromtimestamp(saved_time, datetime.UTC).strftime("%H:%M UTC")
                 print(
-                    f"wheelgap: note: --fix: no wheel on the gap wheel list fetched at {time_str} "
+                    f"wheelgap: note: {asked_by}: no wheel on the gap wheel list fetched at {time_str} "
                     "fills these gaps; the list couldn't be refreshed",
                     file=sys.stderr,
                 )
                 return []
             # Even with -q: without it, a run that couldn't look would read as "no gap wheel fits".
-            print("wheelgap: note: couldn't read the gap wheel list, so --fix suggests no gap wheels", file=sys.stderr)
+            print(
+                f"wheelgap: note: couldn't read the gap wheel list, so {asked_by} suggests no gap wheels",
+                file=sys.stderr,
+            )
             return []
         fills = gapwheels.fillable(wanted, targets, source_of, live_wheels, private, index_url)
-        if not fills and not quiet:
+        if not fills and not quiet and asked_by == "--fix":
             time_str = datetime.datetime.fromtimestamp(cache._now(), datetime.UTC).strftime("%H:%M UTC")
             print(
-                f"wheelgap: note: --fix: no wheel on the gap wheel list fetched at {time_str} fills these gaps",
+                f"wheelgap: note: {asked_by}: no wheel on the gap wheel list fetched at {time_str} fills these gaps",
                 file=sys.stderr,
             )
     return fills
@@ -2202,10 +2315,19 @@ def _main(argv: list[str], project: Path | None = None) -> int:
             "wheelgap: note: reading ./diff as an input; for the comparison, run python -m wheelgap.diff",
             file=sys.stderr,
         )
+    # `wheelgap lockdown ...`: --lockdown, the same way, unless a file or folder here is called lockdown.
+    if argv[:1] == ["lockdown"] and not Path("lockdown").exists():
+        argv = [*argv[1:], "--lockdown"]
     parser = make_parser()
     args = parser.parse_args(argv)
     if args.json and args.markdown:
         parser.error("--json and --markdown can't be used together")
+    if args.lockdown and args.markdown:
+        parser.error("--lockdown has text and --json output, not --markdown")
+    if args.lockdown and args.print_gap_wheel_snippet:
+        parser.error("--lockdown and --print-gap-wheel-snippet each print their own settings: use one at a time")
+    if args.lockdown_format and not args.lockdown:
+        parser.error("--lockdown-format needs --lockdown")
     if args.print_gap_wheel_snippet:
         if not args.fix:
             parser.error("--print-gap-wheel-snippet needs --fix")
@@ -2252,12 +2374,6 @@ def _main(argv: list[str], project: Path | None = None) -> int:
         ]
         if given:
             parser.error(f"--from-log checks the packages in the log, so it can't be used with {', '.join(given)}")
-        if not args.dockerfile and not (args.python and args.target):
-            # The log doesn't say where it ran, and the machine wheelgap runs on is often not that one.
-            parser.error(
-                "--from-log needs the Python and platform the install ran on: pass -p and -t, "
-                "such as -p 3.13 -t win-arm64 (or --dockerfile for a docker build)"
-            )
         args.explain = True
         if args.suggest is None:  # --no-suggest still turns it off
             args.suggest = True
@@ -2433,6 +2549,8 @@ def _main(argv: list[str], project: Path | None = None) -> int:
         # offline = true is a project default, so --online on the command line wins over it.
         offline = args.offline or (config.get("offline", False) and not args.online)
         offline_how = "--offline" if args.offline else "offline = true in [tool.wheelgap]"
+        if args.lockdown and not offline:
+            args.fix = True  # the way out for a package no setting can allow exactly
         # Quiet only changes the text output, so it can't clash with --explain when printing JSON or Markdown.
         if quiet and args.explain and not (args.json or args.markdown):
             if args.from_log is not None:
@@ -2566,6 +2684,43 @@ def _main(argv: list[str], project: Path | None = None) -> int:
                     f"{pin_short} patch isn't flagged",
                     file=sys.stderr,
                 )
+        from_log_text: str | None = None
+        from_log_assumed: str | None = None  # the note on what --from-log assumed, also in from_log_notes
+        if args.from_log is not None and not args.dockerfile and not (args.python and args.target):
+            from_log_text = read_log(args.from_log)
+            logged = log_install_target(from_log_text, need_python=not args.python, need_platform=not args.target)
+            assumed_python = assumed_platform = None
+            this_machine = False
+            if not args.python:
+                if logged.python is None:
+                    parser.error(
+                        "--from-log needs the Python and platform the install ran on: pass -p and -t, "
+                        "such as -p 3.13 -t win-arm64 (or --dockerfile for a docker build)"
+                    )
+                args.python = [logged.python]
+                assumed_python = f"from the log's {logged.python_from}"
+            if not args.target:
+                if logged.platform is not None:  # a macOS or Windows pip build path, never a Linux one
+                    args.target = [logged.platform]
+                    assumed_platform = f"from the log's {logged.platform_from}"
+                else:
+                    args.target = [running_platform()]
+                    assumed_platform = "this machine's platform"
+                    this_machine = True
+            python_shown = ", ".join(item.strip() for value in args.python for item in value.split(",") if item.strip())
+            platform_shown = ", ".join(
+                item.strip() for value in args.target for item in value.split(",") if item.strip()
+            )
+            py_part = f"Python {python_shown}" + (f" ({assumed_python})" if assumed_python else "")
+            plat_part = platform_shown + (f" ({assumed_platform})" if assumed_platform else "")
+            advice = (
+                "pass -t if the install ran in a container or elsewhere (such as -t musl-x86_64 for Alpine, or the "
+                "32-bit target)"
+                if this_machine
+                else "pass -p and -t if the install ran elsewhere"
+            )
+            from_log_assumed = f"checked {py_part} on {plat_part}; {advice}"
+            print(f"wheelgap: note: {from_log_assumed}", file=sys.stderr)
         glibc_version, musl_version = libc_versions(args, config)
         pythons = (
             args.python
@@ -2657,9 +2812,10 @@ def _main(argv: list[str], project: Path | None = None) -> int:
         else:
             check_index_url()  # WHEELGAP_INDEX_URL only matters for the JSON API
         if args.from_log is not None:
-            log_text = read_log(args.from_log)
+            log_text = from_log_text if from_log_text is not None else read_log(args.from_log)
             failures = failed_builds(log_text, other_index=origin.other_index(index_url) is not None)
             on_pypy = ran_on_pypy(log_text)
+            from_uv = uv_failed_names(log_text)  # uv's failed builds follow uv's Requires-Python rule (restored below)
             if on_pypy:
                 print(
                     "wheelgap: note: the install log's build ran on PyPy, and wheelgap checks CPython wheels "
@@ -2729,8 +2885,9 @@ def _main(argv: list[str], project: Path | None = None) -> int:
                     if loose and not quiet:
                         noun = "package" if len(loose) == 1 else "packages"
                         listed = ", ".join(loose[:2]) + (", …" if len(loose) > 2 else "")
+                        installer = "uv pip install" if by_uv else "pip install"
                         print(
-                            f"wheelgap: note: {named.label}: RUN pip install names {len(loose)} unpinned {noun} "
+                            f"wheelgap: note: {named.label}: RUN {installer} names {len(loose)} unpinned {noun} "
                             f"({listed}), so the newest matching release was checked; pin them to check what "
                             "you install",
                             file=sys.stderr,
@@ -2750,6 +2907,8 @@ def _main(argv: list[str], project: Path | None = None) -> int:
                 "uv.lock (not a script's), one requirements file or package names on the command line "
                 "(--fix alone covers the others)"
             )
+        if args.lockdown:
+            lockdown.check_input(sources, args.lockdown_format)  # before any lookup, as for --print-gap-wheel-snippet
         if default_platforms:
             # Nobody asked for these platforms, so a uv.lock made with [tool.uv] environments is checked on the
             # default platforms it was locked for. One it covers for some of the Pythons only stays, and is an
@@ -3064,7 +3223,11 @@ def _main(argv: list[str], project: Path | None = None) -> int:
 
     needed_by_source = [selected_packages(source, targets) for source in sources]
     packages = [package for needed in needed_by_source for package in needed]
+    uv_files = {requirements for line, requirements in installs if (line, requirements) in uv_installs}
     for s, needed in zip(sources, needed_by_source, strict=True):
+        if s.path in uv_files or id(s) in uv_named:
+            for package in needed:
+                package.uv_resolution = True
         if s.uv_selection is not None and not s.uv_selection.only_groups and not quiet:
             kept, start = {id(p) for p in needed}, set(uv_selected_roots(s))
             members = {s.packages[i].name for i in s.roots if i not in start and id(s.packages[i]) not in kept}
@@ -3124,11 +3287,12 @@ def _main(argv: list[str], project: Path | None = None) -> int:
         for source, needed in zip(sources, needed_by_source, strict=True):
             if source.uv_packages is not None:
                 restore_uv_python_files(needed, pythons)
+    if args.from_log is not None and from_uv:  # what uv failed to build is checked as uv installs it, not pip
+        restore_uv_python_files([p for p in packages if p.key in from_uv], pythons)
     # --dockerfile-inputs: a requirements file that `RUN uv pip install` installs follows uv's rules, not pip's, as
     # a uv.lock checked with --online does just above: uv checks only the lower bound of a file's Requires-Python,
     # so it installs a pin pip refuses (uv 0.13.1 installs sktime==0.20.0, Requires-Python <3.12,>=3.8, on Python
     # 3.13; pip finds no matching distribution). Every requirement in such a file is pinned (dockerfile_requirements).
-    uv_files = {requirements for line, requirements in installs if (line, requirements) in uv_installs}
     for source, needed in zip(sources, needed_by_source, strict=True):
         if source.path in uv_files or id(source) in uv_named:
             restore_uv_python_files(needed, pythons)
@@ -3170,6 +3334,7 @@ def _main(argv: list[str], project: Path | None = None) -> int:
         ),
         key=lambda entry: entry[0].lower(),
     )
+    installed_rows = rows  # --lockdown: an --ignore'd package still installs, so it still counts there
     rows = [r for r in rows if r.package.key not in ignore]
     for r in rows:
         if r.package.key in ignore_on:
@@ -3188,9 +3353,12 @@ def _main(argv: list[str], project: Path | None = None) -> int:
             file=sys.stderr,
         )
     gaps = [r for r in rows if not r.ok]
-    # --from-log: each failed package checked at its latest release, as the log names no version (also in --json and
-    # --markdown, so a report never shows that version as the log's).
+    # --from-log: the Python and platform assumed without -p or -t, and each failed package checked at its latest
+    # release, as the log names no version (also in --json and --markdown, so a report never shows that version as the
+    # log's).
     from_log_notes: list[dict[str, str]] = []
+    if from_log_assumed is not None:  # printed on stderr before the check
+        from_log_notes.append({"kind": "assumed-target", "message": from_log_assumed})
     if args.from_log is not None:
         multi_py = len({t.python for t in targets}) > 1
         unversioned = {canonicalize_name(name) for name, version in failures if version is None}
@@ -3342,6 +3510,9 @@ def _main(argv: list[str], project: Path | None = None) -> int:
     if look_up_build and args.explain:  # --explain explains every `source` gap
         build_info = build_lookups(gaps)
 
+    # --lockdown turns --fix on by itself (the way out for a package no setting can allow exactly), so the notes
+    # below and in gap_wheel_fills name whoever asked, not a flag the user never passed (#930).
+    asked_by = "lockdown" if args.lockdown else "--fix"
     # None: not asked for. Like --suggest, it never changes a status or the exit code.
     fills = (
         gap_wheel_fills(
@@ -3351,6 +3522,7 @@ def _main(argv: list[str], project: Path | None = None) -> int:
             index_url,
             index_how,
             quiet,
+            asked_by=asked_by,
             read_cache=not (args.no_cache or args.online),
             write_cache=not args.no_cache,
         )
@@ -3362,7 +3534,7 @@ def _main(argv: list[str], project: Path | None = None) -> int:
     if args.fix:
         upgrades = suggestions
         if upgrades is None:
-            upgrades, unlooked = release_lookups(gaps, targets, sources, index_url, quiet, flag="--fix")
+            upgrades, unlooked = release_lookups(gaps, targets, sources, index_url, quiet, flag=asked_by)
         source_of = {id(p): s for s in sources for original in s.packages for p in original.variants}
         # A uv.lock's packages' requirements on a gap package, read only from PyPI's own hosts (#840).
         parents = fix.UvParents(
@@ -3376,7 +3548,7 @@ def _main(argv: list[str], project: Path | None = None) -> int:
             n = len(parents.failed)
             which = _names([f"{name} ({why})" for name, why in parents.failed.items()])
             print(
-                f"wheelgap: note: --fix couldn't read the requirements of {n} locked package{'s' * (n != 1)} "
+                f"wheelgap: note: {asked_by} couldn't read the requirements of {n} locked package{'s' * (n != 1)} "
                 f"({which}), so it can't say whether {'they hold' if n != 1 else 'it holds'} an upgrade back",
                 file=sys.stderr,
             )
@@ -3517,6 +3689,42 @@ def _main(argv: list[str], project: Path | None = None) -> int:
             )
             write_command(command, sys.stderr if args.json or args.markdown else sys.stdout)
 
+    lockdown_plan: lockdown.Plan | None = None
+    if args.lockdown:
+        try:
+            lockdown_plan = lockdown.plan(sources[0], installed_rows, targets)
+        except SourceError as e:
+            print(f"wheelgap: error: {e}", file=sys.stderr)
+            return input_error_json(e) if args.json else 2
+        # Whether the settings cover every build, not whether the input has gaps: that's the plain check's job.
+        code = 0 if lockdown_plan.complete or args.exit_zero else 1
+    if args.lockdown and not args.json:
+        assert lockdown_plan is not None
+        multi_py = len({t.python for t in targets}) > 1
+        style = Style(use_color(args.color))
+        n_installed = len({r.package.key for r in installed_rows})
+        shown_pys = ", ".join(dict.fromkeys(t.python for t in targets))
+        print(
+            style.dim(
+                f"wheelgap {__version__} lockdown · {' + '.join(display_labels)} · "
+                f"{n_installed} package{'s' * (n_installed != 1)} · Python {shown_pys}"
+            )
+        )
+        print()
+        if (
+            not installed_rows and not lockdown_plan.allowed and not lockdown_plan.direct
+        ):  # as the plain check: settings for nothing aren't a plan
+            print(style.dim("No packages to check."))
+            return 0
+        for ln in lockdown.text_lines(
+            lockdown_plan, multi_py, fix_cells, style.bold, style.yellow, style.dim, args.lockdown_format
+        ):
+            print(ln)
+        for r in installed_rows:
+            if r.package.error:
+                print(style.dim(f"could not check {r.package.name}: {r.package.error}"))
+        return code
+
     if args.json:
         print(
             report_json(
@@ -3572,6 +3780,11 @@ def _main(argv: list[str], project: Path | None = None) -> int:
                 image_unread=bool(args.dockerfile_inputs) and unknown_image is not None,
                 directory_inputs=directory_inputs_json(sources),
                 from_log_notes=from_log_notes if args.from_log is not None else None,
+                lockdown_plan=None
+                if lockdown_plan is None
+                else lockdown.to_json(
+                    lockdown_plan, len({t.python for t in targets}) > 1, fix_cells, args.lockdown_format
+                ),
             )
         )
         return code

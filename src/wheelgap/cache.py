@@ -198,6 +198,10 @@ _BUILD_FIELDS: dict[str, type | tuple[type, ...]] = {
     "backend_path": bool,
     "build_script": bool,
 }
+_BUILD_OPTIONAL: dict[str, type | tuple[type, ...]] = {
+    "has_pyproject": bool,
+    "no_compiled_files": (bool, type(None)),
+}
 
 
 def _build_key(index: str, sha256: str) -> str:
@@ -206,7 +210,7 @@ def _build_key(index: str, sha256: str) -> str:
 
 def load_build(index: str, name: str, version: str, sha256: str) -> dict | None:
     """A release's cached build info: {"answer": None} when its sdist gives no answer, else {"answer": {"requires",
-    "backend", "backend_path", "build_script"}} (see build.py). None for a miss."""
+    "backend", "backend_path", "build_script", ...}} (see build.py). None for a miss."""
     entry = _load(_build_key(index, sha256), name, version, "build")
     if not isinstance(entry, dict) or set(entry) != {"answer"}:
         return None
@@ -215,8 +219,9 @@ def load_build(index: str, name: str, version: str, sha256: str) -> dict | None:
         return {"answer": None}
     if (
         isinstance(answer, dict)
-        and set(answer) == set(_BUILD_FIELDS)
+        and set(_BUILD_FIELDS) <= set(answer) <= set(_BUILD_FIELDS) | set(_BUILD_OPTIONAL)
         and all(isinstance(answer[k], t) for k, t in _BUILD_FIELDS.items())
+        and all(isinstance(answer[k], t) for k, t in _BUILD_OPTIONAL.items() if k in answer)
         and all(isinstance(r, str) for r in answer["requires"])
     ):
         return {"answer": answer}

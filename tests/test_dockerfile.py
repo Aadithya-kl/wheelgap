@@ -3144,7 +3144,7 @@ def test_cli_dockerfile_inputs_uv_sync_pin_must_be_checked(
         ("3.12", "ENV UV_PYTHON_DOWNLOADS=NEVER", True),
         ("3.12", "ARG UV_PYTHON_DOWNLOADS=never", True),
         ("3.12", "ARG DL=never\nENV UV_PYTHON_DOWNLOADS=$DL", True),
-        ("3.12", "ARG DL\nENV UV_PYTHON_DOWNLOADS=$DL", True),
+        ("3.12", "ENV UV_PYTHON_DOWNLOADS=auto\nARG UV_PYTHON_DOWNLOADS=auto", True),  # a value wheelgap can't tell
         ("3.12", "ENV UV_PYTHON_DOWNLOADS=never\nENV MSG=hello\\ world", True),
         ("3.13t", "--no-python-downloads", True),
         ("3.12", "RUN UV_PYTHON_DOWNLOADS=never", True),
@@ -3477,7 +3477,7 @@ def test_dockerfile_inputs_notes_a_version_a_named_requirement_keeps(tmp_path):
         ("pip install -U", "numpy>=2"),
         ("pip install", "numpy==2.5.5"),  # a pin is checked as written
         ("pip install", "scipy>=1"),  # a different package isn't kept
-        # A uv line with --upgrade (uv lines are read only when every requirement is pinned).
+        # A uv --upgrade line replaces the earlier install instead of keeping its version.
         ("uv pip install --system --upgrade", "numpy==2.5.5"),
         ("pip install", "numpy>=2.2"),  # 2.1.0 doesn't satisfy it: pip replaces it with the newest match
         ("pip install", "numpy>=2; python_version >= '3.10'"),  # a marker: installed or not depends on the target
@@ -3674,6 +3674,115 @@ def test_cli_dockerfile_inputs_checks_a_uv_install_as_uv_installs_it(tmp_path, c
 
 
 _UV_RUN = "FROM python:3.13\nWORKDIR /app\nCOPY {} ./\nRUN uv pip install --system {}\n"
+
+
+@pytest.mark.parametrize(
+    "requires_python, expected_code",
+    [
+        (None, 0),
+        (">=3.8,<3.12", 1),
+    ],
+)
+def test_cli_dockerfile_inputs_uv_range_end_to_end(
+    tmp_path, capsys, fake_pypi, monkeypatch, requires_python, expected_code
+):
+    from conftest import FAKE_INDEX
+
+    monkeypatch.setitem(
+        FAKE_INDEX,
+        "uvclirange",
+        {
+            "1.0": [
+                {
+                    "filename": "uvclirange-1.0-py3-none-any.whl",
+                    "requires_python": None,
+                }
+            ],
+            "2.0": [
+                {
+                    "filename": "uvclirange-2.0-py3-none-any.whl",
+                    "requires_python": requires_python,
+                }
+            ],
+        },
+    )
+
+    path = _context(
+        tmp_path,
+        _UV_RUN.format("requirements.txt", "-r requirements.txt"),
+        ["requirements.txt"],
+    )
+    (tmp_path / "requirements.txt").write_text("uvclirange>=1,<3\n", encoding="utf-8")
+
+    code = main(
+        [
+            "--dockerfile",
+            str(path),
+            "--dockerfile-inputs",
+            "--json",
+            "--no-cache",
+        ]
+    )
+    captured = capsys.readouterr()
+    assert code == expected_code, captured.err
+
+    package = json.loads(captured.out)["packages"][0]
+    assert package["name"] == "uvclirange"
+
+    if requires_python is None:
+        assert package["version"] == "2.0"
+        assert package["error"] is None
+        assert package["results"] == {"linux-x86_64": "wheel"}
+    else:
+        assert package["results"] == {"linux-x86_64": "unknown"}
+        assert "uv may install uvclirange 2.0" in package["error"]
+        assert "pip would install 1.0" in package["error"]
+        assert "Requires-Python" in package["error"]
+
+
+def test_cli_dockerfile_inputs_uv_bare_name_end_to_end(tmp_path, capsys, fake_pypi, monkeypatch):
+    from conftest import FAKE_INDEX
+
+    monkeypatch.setitem(
+        FAKE_INDEX,
+        "uvclinamed",
+        {
+            "2.0": [
+                {
+                    "filename": "uvclinamed-2.0-py3-none-any.whl",
+                    "requires_python": None,
+                }
+            ],
+        },
+    )
+
+    path = _context(
+        tmp_path,
+        "FROM python:3.13\nRUN uv pip install --system uvclinamed\n",
+    )
+
+    code = main(
+        [
+            "--dockerfile",
+            str(path),
+            "--dockerfile-inputs",
+            "--json",
+            "--no-cache",
+        ]
+    )
+    captured = capsys.readouterr()
+    assert code == 0, captured.err
+    # The unpinned-names note names the installer the line runs.
+    assert (
+        f"wheelgap: note: {path}:2: RUN uv pip install names 1 unpinned package (uvclinamed), so the newest "
+        "matching release was checked; pin them to check what you install\n"
+    ) in captured.err
+
+    package = json.loads(captured.out)["packages"][0]
+    assert package["name"] == "uvclinamed"
+    assert package["version"] == "2.0"
+    assert package["error"] is None
+    assert package["results"] == {"linux-x86_64": "wheel"}
 
 
 @pytest.mark.parametrize(
@@ -4139,7 +4248,9 @@ def test_uv_flag_docs_match_the_table():
         texts[level] = [line.split("|")[1] for line in section.splitlines() if line.startswith("| `")]
     # The prose before the uv sync table, and the refusals table's row for `uv sync` in another form.
     texts["sync prose"] = [sections["sync"].split("| Flag |")[0]]
-    texts["sync refusal row"] = [docs.split("`uv sync` in another form than")[1].split("**after 0.14.0**)")[0]]
+    texts["sync refusal row"] = [
+        docs.split("`uv sync` in another form than")[1].split(") and every other `uv` command")[0]
+    ]
     for what, cells in texts.items():
         level = what.split()[0]
         documented = {
@@ -4170,41 +4281,110 @@ def test_dockerfile_requirements_no_deps_read_without_deps_refused_with_deps(tmp
         dockerfile_requirements(path_uv, dependencies=True, uv_installs=set())
 
 
-def test_dockerfile_requirements_uv_needs_every_requirement_pinned(tmp_path):
+def test_dockerfile_requirements_uv_reads_ranges_and_constraints(tmp_path):
     files = ["requirements.txt", "base.txt", "constraints.txt"]
-    path = _context(tmp_path, _UV_RUN.format(" ".join(files), "-r requirements.txt"), files)
+    path = _context(
+        tmp_path,
+        _UV_RUN.format(" ".join(files), "-r requirements.txt"),
+        files,
+    )
     requirements, base, constraints = (tmp_path / name for name in files)
-    assert dockerfile_requirements(path, uv_installs=set()) == [(4, requirements)]
-    # wheelgap picks a release for a range as pip does, and uv can pick another: a range is refused, not guessed.
+
+    # uv requirements may be bare names or version ranges.
     for text in ("purewheel\n", "purewheel>=3,<4\n"):
         requirements.write_text(text, encoding="utf-8")
-        with pytest.raises(
-            DockerfileError,
-            match=":4: uv pip install: purewheel in requirements.txt isn't pinned with ==, and uv and pip can pick",
-        ):
-            dockerfile_requirements(path, uv_installs=set())
-    # The same in a file it includes.
-    requirements.write_text("-r base.txt\npurewheel==3.1\n", encoding="utf-8")
+        uv_installs: set[tuple[int, Path]] = set()
+
+        assert dockerfile_requirements(path, uv_installs=uv_installs) == [(4, requirements)]
+        assert uv_installs == {(4, requirements)}
+
+    # Ranges in included requirements files are accepted too.
+    requirements.write_text(
+        "-r base.txt\npurewheel==3.1\n",
+        encoding="utf-8",
+    )
     base.write_text("nowheels>=0.9\n", encoding="utf-8")
-    with pytest.raises(
-        DockerfileError,
-        match=r":4: uv pip install: nowheels in base.txt \(read with requirements.txt\) isn't pinned with ==",
-    ):
-        dockerfile_requirements(path, uv_installs=set())
-    # pip installs the same files without pins, and wheelgap reads them as before.
+
+    uv_installs = set()
+    assert dockerfile_requirements(path, uv_installs=uv_installs) == [(4, requirements)]
+    assert uv_installs == {(4, requirements)}
+
+    # Ordinary pip continues to read the same requirements.
     uv_line = path.read_text(encoding="utf-8")
-    path.write_text(uv_line.replace("uv pip install --system", "pip install"), encoding="utf-8")
+    path.write_text(
+        uv_line.replace("uv pip install --system", "pip install"),
+        encoding="utf-8",
+    )
     assert dockerfile_requirements(path) == [(4, requirements)]
-    # A requirement that the line's constraints file pins with == is pinned for uv too (uv 0.13.1 installs
-    # six==1.15.0 for `six` with `-c` naming a file that has six==1.15.0).
-    path.write_text(uv_line.replace("-r requirements.txt", "-r requirements.txt -c constraints.txt"), "utf-8")
+
+    # A constraint that pins a requirement remains supported.
+    path.write_text(
+        uv_line.replace(
+            "-r requirements.txt",
+            "-r requirements.txt -c constraints.txt",
+        ),
+        encoding="utf-8",
+    )
     base.write_text("nowheels\n", encoding="utf-8")
     constraints.write_text("nowheels==0.9\n", encoding="utf-8")
+
     found: dict = {}
-    uv_installs: set = set()
+    uv_installs = set()
+
     assert dockerfile_requirements(path, constraints=found, uv_installs=uv_installs) == [(4, requirements)]
     assert found == {requirements: (constraints,)}
     assert uv_installs == {(4, requirements)}
+
+
+@pytest.mark.parametrize(
+    "requirement",
+    [
+        "purewheel",
+        "purewheel>=3,<4",
+    ],
+)
+def test_dockerfile_requirements_uv_accepts_ranges(tmp_path, requirement):
+    path = _context(
+        tmp_path,
+        _UV_RUN.format("requirements.txt", "-r requirements.txt"),
+        ["requirements.txt"],
+    )
+
+    requirements = tmp_path / "requirements.txt"
+    requirements.write_text(requirement + "\n", encoding="utf-8")
+
+    uv_installs: set[tuple[int, Path]] = set()
+
+    found = dockerfile_requirements(
+        path,
+        uv_installs=uv_installs,
+    )
+
+    assert found == [(4, requirements)]
+    assert uv_installs == {(4, requirements)}
+
+
+def test_dockerfile_requirements_uv_accepts_bare_named_package(
+    tmp_path,
+):
+    path = _context(
+        tmp_path,
+        _UV_RUN.format("requirements.txt", "purewheel"),
+        ["requirements.txt"],
+    )
+
+    report = InputsReport()
+    uv_installs: set[tuple[int, Path]] = set()
+
+    found = dockerfile_requirements(
+        path,
+        report=report,
+        uv_installs=uv_installs,
+    )
+
+    assert found == []
+    assert uv_installs == set()
+    assert report.named == [(4, ["purewheel"], True)]
 
 
 def test_cli_dockerfile_inputs_refuses_deps_for_a_uv_install(tmp_path, capsys, fake_pypi):
@@ -5123,6 +5303,12 @@ _INSTALL = "RUN pip install -r requirements.txt\n"
         ("RUN python -m venv .venv\nRUN .venv/bin/python -m pip install -r requirements.txt\n", {"venv": [4]}),
         ('SHELL ["/bin/bash", "-o", "pipefail", "-c"]\n' + _INSTALL, {}),
         ('SHELL ["bash", "-euxo", "pipefail", "-c"]\n' + _INSTALL, {}),
+        # #867: removing the installer itself (a hardening step) changes no installed package.
+        (_INSTALL + "RUN python -m pip uninstall -y pip\n", {}),
+        (_INSTALL + "RUN pip uninstall --yes -q pip setuptools wheel\n", {}),
+        (_INSTALL + "RUN pip uninstall -y --root-user-action ignore Setuptools\n", {}),
+        (_INSTALL + "RUN pip3 uninstall -y --root-user-action=ignore pip && rm -rf /root/.cache\n", {"shell": [5]}),
+        (_INSTALL + "RUN uv pip uninstall --system pip setuptools\n", {}),
         # Installer set-up is passed over, and named.
         ("RUN pip install --no-cache-dir --upgrade pip setuptools wheel\n" + _INSTALL, {"installer-tools": [4]}),
         (
@@ -5670,6 +5856,13 @@ def test_cli_dockerfile_inputs_warns_about_a_project_script_after_the_install(tm
         (_INSTALL + "RUN uv sync --locked\n", ":5: `uv sync` isn't read"),
         (_INSTALL + "RUN uv run pytest\n", ":5: `uv run pytest` isn't read"),
         (_INSTALL + "RUN pip uninstall -y six\n", ":5: `pip uninstall`: only `install` is read of pip's"),
+        # #867: uninstalling a dependency still changes the answer, even next to pip.
+        (_INSTALL + "RUN pip uninstall -y pip six\n", ":5: `pip uninstall`: only `install` is read of pip's"),
+        (_INSTALL + "RUN uv pip uninstall --system six\n", ":5: `uv pip uninstall`: only `install` is read of uv"),
+        (_INSTALL + "RUN pip uninstall -y -r requirements.txt\n", ":5: `pip uninstall`: only `install` is read"),
+        (_INSTALL + "RUN pip uninstall -y $TOOL\n", ":5: `pip uninstall`: only `install` is read"),
+        (_INSTALL + "RUN pip uninstall -y\n", ":5: `pip uninstall`: only `install` is read"),
+        (_INSTALL + "RUN uv pip uninstall --python /venv pip\n", ":5: `uv pip uninstall`: only `install` is read"),
         (_INSTALL + "RUN pip config set global.index-url https://example.test\n", ":5: `pip config`: only"),
         (
             _INSTALL + "RUN /opt/conda/bin/pip install -r requirements.txt\n",
@@ -5835,6 +6028,7 @@ _UV_VALUE_CASES = [
 
 _UV = "COPY --from=ghcr.io/astral-sh/uv:0.9.1 /uv /uvx /bin/\n"
 _UV_PIP = "uv pip install --system -r requirements.txt"
+_BASH = 'SHELL ["/bin/bash", "-c"]\n'
 _UV_VALUE_FORMS = ["ENV {0}={1}", "ENV {0} {1}", "ARG {0}={1}", "ENV A=1 {0}={1} B=2"]
 
 
@@ -5848,7 +6042,8 @@ def test_dockerfile_requirements_reads_uv_settings_with_a_value_uv_takes(tmp_pat
     assert lines == [5]
 
 
-@pytest.mark.parametrize(("name", "good", "bad"), _UV_VALUE_CASES)
+# `--system` on _UV_PIP is the flag UV_SYSTEM_PYTHON is the default of: uv doesn't parse the setting then.
+@pytest.mark.parametrize(("name", "good", "bad"), [case for case in _UV_VALUE_CASES if case[0] != "UV_SYSTEM_PYTHON"])
 @pytest.mark.parametrize(
     ("body", "keyword"),
     [*((form + f"\nRUN {_UV_PIP}\n", form[:4]) for form in _UV_VALUE_FORMS), ("RUN {0}={1} " + _UV_PIP + "\n", "")],
@@ -5868,9 +6063,17 @@ def test_dockerfile_requirements_reads_pip_installs_whatever_the_uv_settings(tmp
 @pytest.mark.parametrize(
     ("body", "error"),
     [
-        # A value wheelgap can't resolve isn't known to be one uv refuses.
+        # A RUN value wheelgap can't resolve isn't known to be one uv refuses; an ENV value built from an undeclared
+        # name (or inside single quotes, where BuildKit keeps `$NAME` literal) is refused.
         (f"RUN UV_HTTP_TIMEOUT=$TIMEOUT {_UV_PIP}\n", None),
-        (f"ENV UV_LINK_MODE=$MODE\nRUN {_UV_PIP}\n", None),
+        (f"ENV UV_LINK_MODE=$MODE\nRUN {_UV_PIP}\n", ":5: ENV UV_LINK_MODE .*uv may refuse"),
+        (f"ENV UV_NO_CACHE=$MODE\nRUN {_UV_PIP}\n", ":5: ENV UV_NO_CACHE .*uv may refuse"),
+        (f"ARG MODE=copy\nENV UV_LINK_MODE='$MODE'\nRUN {_UV_PIP}\n", r":6: ENV UV_LINK_MODE=\$MODE is not a value uv"),
+        (f'ARG MODE=copy\nENV UV_LINK_MODE="$MODE"\nRUN {_UV_PIP}\n', None),
+        (
+            f"ARG MODE=copy\nENV UV_LINK_MODE=\"'$MODE'\"\nRUN {_UV_PIP}\n",
+            ":6: ENV UV_LINK_MODE='copy' is not a value uv",
+        ),
         # uv reads an empty number setting as unset, but refuses an empty switch.
         (f"ENV UV_HTTP_TIMEOUT=\nRUN {_UV_PIP}\n", None),
         (f"ENV UV_NO_CACHE=\nRUN {_UV_PIP}\n", ":5: ENV UV_NO_CACHE= is not a value uv takes"),
@@ -5897,6 +6100,182 @@ def test_dockerfile_requirements_reads_pip_installs_whatever_the_uv_settings(tmp
         # uv lowercases ASCII letters only: a long s (U+017F) isn't an s to it.
         (f"ENV UV_NO_CACHE=ye\u017f\nRUN {_UV_PIP}\n", ":5: ENV UV_NO_CACHE=ye\u017f is not a value uv takes"),
         (f"ENV UV_PYTHON_DOWNLOADS=fal\u017fe\nRUN {_UV_PIP}\n", ":5: ENV UV_PYTHON_DOWNLOADS=fal\u017fe is not"),
+        # A flag on the command wins over the setting it is the default of: uv never parses the setting (#843).
+        (f"ENV UV_SYSTEM_PYTHON=x\nRUN {_UV_PIP}\n", None),
+        (f"ENV UV_LINK_MODE=bogus\nRUN {_UV_PIP} --link-mode copy\n", None),
+        (f"ENV UV_COMPILE_BYTECODE=2\nRUN {_UV_PIP} --compile\n", None),
+        (f"ENV UV_COMPILE_BYTECODE=2\nRUN {_UV_PIP} --compile-bytecode\n", None),
+        (f"ENV UV_BREAK_SYSTEM_PACKAGES=maybe\nRUN {_UV_PIP} --break-system-packages\n", None),
+        (f"RUN UV_LINK_MODE=bogus {_UV_PIP} --link-mode=copy\n", None),
+        # Settings read through uv's environment options are parsed whatever the flags.
+        (f"ENV UV_NO_CACHE=x\nRUN {_UV_PIP} --no-cache\n", ":5: ENV UV_NO_CACHE=x is not a value uv takes"),
+        (f"ENV UV_LINK_MODE=bogus\nRUN {_UV_PIP} --compile\n", ":5: ENV UV_LINK_MODE=bogus is not"),
+        # A RUN's value reaches only the commands that see it: a prefix its own command, an export the later ones.
+        (f"RUN UV_LINK_MODE=bogus echo hi && {_UV_PIP}\n", None),
+        (f"RUN UV_NO_CACHE=x pip install idna==3.7 && {_UV_PIP}\n", None),
+        (f"RUN {_UV_PIP} && export UV_LINK_MODE=bogus\n", None),
+        # A bare refused value counts even with no ENV or `export`: the base image may export the name.
+        (f"RUN UV_LINK_MODE=bogus; {_UV_PIP}\n", ":5: UV_LINK_MODE=bogus is not a value uv takes"),
+        (f"RUN UV_LINK_MODE=bogus; UV_LINK_MODE=copy; {_UV_PIP}\n", None),
+        (f"RUN for UV_LINK_MODE in bogus; do :; done; {_UV_PIP}\n", ":5: UV_LINK_MODE=bogus is not a value uv"),
+        (f"RUN export UV_LINK_MODE=bogus && {_UV_PIP}\n", ":5: UV_LINK_MODE=bogus is not a value uv takes"),
+        (f"RUN UV_LINK_MODE=bogus; export UV_LINK_MODE; {_UV_PIP}\n", ":5: UV_LINK_MODE=bogus is not"),
+        # `export NAME` before the value marks it exported, so the later bare assignment reaches uv.
+        (f"RUN export UV_LINK_MODE; UV_LINK_MODE=bogus; {_UV_PIP}\n", ":5: UV_LINK_MODE=bogus is not"),
+        (f"RUN declare -x UV_LINK_MODE; UV_LINK_MODE=bogus; {_UV_PIP}\n", ":5: UV_LINK_MODE=bogus is not"),
+        (f"RUN export UV_LINK_MODE; unset UV_LINK_MODE; UV_LINK_MODE=bogus; {_UV_PIP}\n", ":5: UV_LINK_MODE=bogus is"),
+        # Before a special builtin a NAME=value stays set in the shell, and bash as /bin/sh (Fedora, RHEL) exports it.
+        (f"ENV UV_LINK_MODE=copy\nRUN UV_LINK_MODE=bogus : && {_UV_PIP}\n", ":6: UV_LINK_MODE=bogus is not"),
+        (f"RUN UV_LINK_MODE=bogus export UV_LINK_MODE; {_UV_PIP}\n", ":5: UV_LINK_MODE=bogus is not"),
+        (f"RUN UV_LINK_MODE=bogus : && {_UV_PIP}\n", ":5: UV_LINK_MODE=bogus is not a value uv takes"),
+        (f"RUN UV_LINK_MODE=bogus set -e; {_UV_PIP}\n", ":5: UV_LINK_MODE=bogus is not a value uv takes"),
+        (f"{_BASH}RUN UV_LINK_MODE=bogus : && {_UV_PIP}\n", None),  # bash outside POSIX mode drops it
+        (f"RUN set -a; UV_LINK_MODE=bogus; {_UV_PIP}\n", ":5: UV_LINK_MODE=bogus is not a value uv takes"),
+        (f"ENV UV_LINK_MODE=copy\nRUN UV_LINK_MODE=bogus; {_UV_PIP}\n", ":6: UV_LINK_MODE=bogus is not"),
+        (f"RUN if true; then export UV_LINK_MODE=bogus; fi; {_UV_PIP}\n", ":5: UV_LINK_MODE=bogus is not"),
+        # A value uv takes on the RUN replaces a refused ENV value, and so does unsetting it, for that command.
+        (f"ENV UV_LINK_MODE=bogus\nRUN UV_LINK_MODE=copy {_UV_PIP}\n", None),
+        (f"ENV UV_LINK_MODE=bogus\nRUN export UV_LINK_MODE=copy && {_UV_PIP}\n", None),
+        (f"ENV UV_LINK_MODE=bogus\nRUN UV_LINK_MODE=copy; {_UV_PIP}\n", None),
+        (f"ENV UV_LINK_MODE=bogus\nRUN unset UV_LINK_MODE && {_UV_PIP}\n", None),
+        # An assignment alone exits with its last command substitution's status, which may stop the `&&` list.
+        (f"ENV UV_LINK_MODE=bogus\nRUN UV_LINK_MODE=copy X=$(false) && {_UV_PIP}\n", ":5: ENV UV_LINK_MODE=bogus is"),
+        (f"ENV UV_LINK_MODE=bogus\nRUN UV_LINK_MODE=copy echo hi && {_UV_PIP}\n", ":5: ENV UV_LINK_MODE=bogus is not"),
+        (f"ENV UV_LINK_MODE=bogus\nRUN true || unset UV_LINK_MODE; {_UV_PIP}\n", ":5: ENV UV_LINK_MODE=bogus is not"),
+        # A value wheelgap can't tell on the RUN keeps a refused one: it may be that value passed on, or empty.
+        (f"ENV UV_LINK_MODE=bogus\nRUN UV_LINK_MODE=$X {_UV_PIP}\n", ":5: ENV UV_LINK_MODE=bogus is not"),
+        (f"ENV UV_LINK_MODE=bogus\nRUN export UV_LINK_MODE=$X && {_UV_PIP}\n", ":5: ENV UV_LINK_MODE=bogus is not"),
+        (f"RUN export UV_LINK_MODE=bogus; export UV_LINK_MODE=$X; {_UV_PIP}\n", ":5: UV_LINK_MODE=bogus is not"),
+        (f"RUN export UV_LINK_MODE=bogus; UV_LINK_MODE=$X {_UV_PIP}\n", ":5: UV_LINK_MODE=bogus is not"),
+        # A value uv takes in a pipeline or a subshell may not reach the commands after it.
+        (f"ENV UV_LINK_MODE=bogus\nRUN (export UV_LINK_MODE=copy); {_UV_PIP}\n", ":5: ENV UV_LINK_MODE=bogus is not"),
+        (f"ENV UV_LINK_MODE=bogus\nRUN export UV_LINK_MODE=copy | cat; {_UV_PIP}\n", ":5: ENV UV_LINK_MODE=bogus"),
+        # `for`, `read`, `getopts`, `${NAME:=…}` and `$((…))` set a value too: a value uv takes before isn't credited.
+        (
+            "ENV UV_LINK_MODE=bogus\n"
+            f"RUN export UV_LINK_MODE=copy; for UV_LINK_MODE in symlnk; do :; done; {_UV_PIP}\n",
+            ":6: UV_LINK_MODE=symlnk is not a value uv takes",
+        ),
+        (f"ENV UV_LINK_MODE=copy\nRUN for UV_LINK_MODE in bogus; do :; done; {_UV_PIP}\n", ":6: UV_LINK_MODE=bogus is"),
+        (
+            f"ENV UV_LINK_MODE=bogus\nRUN UV_LINK_MODE=copy; read UV_LINK_MODE < f; {_UV_PIP}\n",
+            ":5: ENV UV_LINK_MODE=bogus",
+        ),
+        (
+            f"ENV UV_LINK_MODE=bogus\nRUN UV_LINK_MODE=copy; if true; then read UV_LINK_MODE < f; fi; {_UV_PIP}\n",
+            ":5: ENV UV_LINK_MODE=bogus is not",
+        ),
+        (f"ENV UV_LINK_MODE=bogus\nRUN UV_LINK_MODE=copy; getopts a UV_LINK_MODE; {_UV_PIP}\n", "getopts"),
+        (
+            f"ENV UV_LINK_MODE=bogus\nRUN UV_LINK_MODE=copy; : $((UV_LINK_MODE=1)); {_UV_PIP}\n",
+            ":6: .*UV_LINK_MODE",
+        ),
+        (f"RUN export UV_LINK_MODE; : $((UV_LINK_MODE=1)); {_UV_PIP}\n", ":5: .*UV_LINK_MODE.*uv may refuse"),
+        (f"RUN export UV_LINK_MODE; : $((UV_LINK_MODE=1)); {_UV_PIP} --link-mode copy\n", None),
+        (f"RUN export UV_LINK_MODE; : ${{UV_LINK_MODE:=bogus}}; {_UV_PIP}\n", ":5: UV_LINK_MODE=bogus is not"),
+        (
+            f"RUN unset UV_LINK_MODE; : ${{UV_LINK_MODE:=bogus}}; export UV_LINK_MODE; {_UV_PIP}\n",
+            ":5: UV_LINK_MODE=bogus is not",
+        ),
+        (f"RUN : ${{UV_LINK_MODE:=copy}}; {_UV_PIP}\n", None),
+        # An ARG with no default and no --build-arg expands to "", which uv refuses for a switch, and so does a value
+        # made from it: an ARG's default, or an ENV that passes it on.
+        (f"ARG MODE\nENV UV_NO_CACHE=$MODE\nRUN {_UV_PIP}\n", ":6: ENV UV_NO_CACHE= is not a value uv takes"),
+        (f"ARG MODE\nENV UV_HTTP_TIMEOUT=$MODE\nRUN {_UV_PIP}\n", None),
+        (f"ARG MODE\nARG UV_NO_CACHE=$MODE\nRUN {_UV_PIP}\n", ":6: ARG UV_NO_CACHE= is not a value uv takes"),
+        (f"ARG MODE\nENV M2=$MODE\nENV UV_NO_CACHE=${{M2}}\nRUN {_UV_PIP}\n", ":7: ENV UV_NO_CACHE= is not"),
+        (f"ARG MODE\nENV UV_NO_CACHE=1$MODE\nRUN {_UV_PIP}\n", None),
+        # "" is only what the ARG may be: the image may set the name (python's sets PYTHON_VERSION), so a value made
+        # from it never replaces a refused one.
+        (
+            f"ENV UV_HTTP_TIMEOUT=30s\nARG PYTHON_VERSION\nENV UV_HTTP_TIMEOUT=$PYTHON_VERSION\nRUN {_UV_PIP}\n",
+            ":5: ENV UV_HTTP_TIMEOUT=30s is not a value uv takes",
+        ),
+        (f"ENV UV_HTTP_TIMEOUT=30s\nARG MODE\nENV M2=$MODE\nENV UV_HTTP_TIMEOUT=$M2\nRUN {_UV_PIP}\n", ":5: ENV UV_"),
+        (f"ENV UV_LINK_MODE=bogus\nARG MODE\nENV UV_LINK_MODE=copy$MODE\nRUN {_UV_PIP}\n", ":5: ENV UV_LINK_MODE=bo"),
+        (f"ARG MODE=1\nARG MODE\nENV UV_NO_CACHE=$MODE\nRUN {_UV_PIP}\n", None),  # the first value stays
+        # A value built from a name nothing in the stage declares may be "" or anything the image sets (#880): through
+        # an ARG, and in an ARG of the setting itself.
+        (f"ARG LM=$OTHER\nENV UV_LINK_MODE=$LM\nRUN {_UV_PIP}\n", ":6: ENV UV_LINK_MODE"),
+        (f"ARG UV_LINK_MODE=$MODE\nRUN {_UV_PIP}\n", ":5: ARG UV_LINK_MODE"),
+        (f"ARG MODE=copy\nARG UV_LINK_MODE=$MODE\nRUN {_UV_PIP}\n", None),
+        # Unrelated ENV instructions must preserve previously declared ARG values.
+        (f'ARG MODE=copy\nENV TZ "UTC"\nENV UV_LINK_MODE=$MODE\nRUN {_UV_PIP}\n', None),
+        (f"ARG MODE=copy\nENV MSG=hello\\ world\nENV UV_LINK_MODE=$MODE\nRUN {_UV_PIP}\n", None),
+        (f'ARG MODE=copy\nENV MODE "bogus"\nENV UV_LINK_MODE=$MODE\nRUN {_UV_PIP}\n', "ENV UV_LINK_MODE"),
+        (
+            f"ARG MODE=copy\nENV MSG=hello\\ world MODE=bogus\nENV UV_LINK_MODE=$MODE\nRUN {_UV_PIP}\n",
+            "ENV UV_LINK_MODE",
+        ),
+        (f"ARG MODE=copy\nARG A UV_LINK_MODE=$MODE\nRUN {_UV_PIP}\n", None),
+        (f'ENV MODE "copy"\nENV UV_LINK_MODE=$MODE\nRUN {_UV_PIP}\n', None),
+        (f"ARG MODE=copy\nENV MSG=hello\\!world\nENV UV_LINK_MODE=$MODE\nRUN {_UV_PIP}\n", None),
+        (f"ARG MODE=copy\nARG MSG=hello\\ world\nENV UV_LINK_MODE=$MODE\nRUN {_UV_PIP}\n", None),
+        (f"ARG MODE=copy\nENV MODE=bo\\gus\nENV UV_LINK_MODE=$MODE\nRUN {_UV_PIP}\n", "ENV UV_LINK_MODE"),
+        (f"ARG MODE=copy\nARG A MODE=bogus UV_LINK_MODE=$MODE\nRUN {_UV_PIP}\n", "ARG UV_LINK_MODE"),
+        # An ARG expands each pair with the ones before it on the line; an ENV with the values before the line.
+        (f"ARG A=copy UV_LINK_MODE=$A\nRUN {_UV_PIP}\n", None),
+        (f"ARG MODE=bogus\nENV MODE=copy UV_LINK_MODE=$MODE\nRUN {_UV_PIP}\n", ":6: ENV UV_LINK_MODE=bogus"),
+        (f'ARG MODE=copy\nENV UV_LINK_MODE "$MODE"\nRUN {_UV_PIP}\n', None),
+        (f"ARG MODE=copy\nENV UV_LINK_MODE '$MODE'\nRUN {_UV_PIP}\n", r":6: ENV UV_LINK_MODE=\$MODE is not"),
+        # A name given twice on one line: which value wheelgap read can't be told.
+        (f"ARG X=copy\nARG UV_LINK_MODE=$X UV_LINK_MODE=$NOPE\nRUN {_UV_PIP}\n", ":6: ARG UV_LINK_MODE"),
+        # Arithmetic assignments remain conservatively refused (#884).
+        (f"RUN : $((UV_LINK_MODE=1)); {_UV_PIP}\n", "UV_LINK_MODE.*uv may refuse"),
+        (f"RUN export UV_NO_CACHE; : $((UV_NO_CACHE=1)); {_UV_PIP}\n", "UV_NO_CACHE.*uv may refuse"),
+        # A prefix before a special builtin stays set only in a POSIX shell: not in bash, or after `command`.
+        (f"ENV UV_LINK_MODE=bogus\nRUN UV_LINK_MODE=copy : && {_UV_PIP}\n", None),
+        (f"{_BASH}ENV UV_LINK_MODE=bogus\nRUN UV_LINK_MODE=copy : && {_UV_PIP}\n", ":6: ENV UV_LINK_MODE=bogus is not"),
+        (
+            f"{_BASH}ENV UV_LINK_MODE=bogus\nRUN UV_LINK_MODE=copy export X; {_UV_PIP}\n",
+            ":6: ENV UV_LINK_MODE=bogus is",
+        ),
+        (f"ENV UV_LINK_MODE=bogus\nRUN UV_LINK_MODE=copy command : && {_UV_PIP}\n", ":5: ENV UV_LINK_MODE=bogus is"),
+        # A program run by `env`, `sudo` or `nohup` doesn't change the shell's variables.
+        (f"ENV UV_LINK_MODE=bogus\nRUN env UV_LINK_MODE=copy; {_UV_PIP}\n", ":5: ENV UV_LINK_MODE=bogus is not"),
+        (f"ENV UV_LINK_MODE=bogus\nRUN sudo export UV_LINK_MODE=copy; {_UV_PIP}\n", ":5: ENV UV_LINK_MODE=bogus is"),
+        (f"ENV UV_LINK_MODE=bogus\nRUN nohup unset UV_LINK_MODE; {_UV_PIP}\n", ":5: ENV UV_LINK_MODE=bogus is not"),
+        (f"RUN env UV_LINK_MODE=bogus; {_UV_PIP}\n", None),
+        # dash has no `declare`, and `local` fails outside a function: only bash's `declare` replaces the value.
+        (f"ENV UV_LINK_MODE=bogus\nRUN declare -x UV_LINK_MODE=copy; {_UV_PIP}\n", ":5: ENV UV_LINK_MODE=bogus is"),
+        (f"ENV UV_LINK_MODE=bogus\nRUN local UV_LINK_MODE=copy; {_UV_PIP}\n", ":5: ENV UV_LINK_MODE=bogus is not"),
+        (f"{_BASH}ENV UV_LINK_MODE=bogus\nRUN declare -x UV_LINK_MODE=copy; {_UV_PIP}\n", None),
+        # bash's `declare -p` / `typeset -p` only print, even with NAME=value operands.
+        (f"{_BASH}ENV UV_LINK_MODE=bogus\nRUN declare -p UV_LINK_MODE=copy; {_UV_PIP}\n", "ENV UV_LINK_MODE=bogus is"),
+        (f"{_BASH}ENV UV_LINK_MODE=bogus\nRUN declare -xp UV_LINK_MODE=copy; {_UV_PIP}\n", "ENV UV_LINK_MODE=bogus is"),
+        (f"{_BASH}ENV UV_LINK_MODE=bogus\nRUN typeset -p UV_LINK_MODE=copy; {_UV_PIP}\n", "ENV UV_LINK_MODE=bogus is"),
+        # `exec` with no command is a special builtin: a NAME=value before it stays in the shell.
+        (f"RUN UV_LINK_MODE=bogus exec; {_UV_PIP}\n", ":5: UV_LINK_MODE=bogus is not a value uv takes"),
+        # After `command` or `builtin`, `exec` is an ordinary builtin: the value doesn't stay.
+        (f"ENV UV_LINK_MODE=bogus\nRUN UV_LINK_MODE=copy command exec; {_UV_PIP}\n", ":5: ENV UV_LINK_MODE=bogus is"),
+        (f"ENV UV_LINK_MODE=bogus\nRUN UV_LINK_MODE=copy builtin exec; {_UV_PIP}\n", ":5: ENV UV_LINK_MODE=bogus is"),
+        (f"ENV UV_LINK_MODE=bogus\nRUN UV_LINK_MODE=copy exec /bin/true; {_UV_PIP}\n", ":5: ENV UV_LINK_MODE=bogus is"),
+        # dash's `export -p` and `readonly -p` only print: they set nothing. bash's `export -p NAME=value` sets it.
+        (f"ENV UV_LINK_MODE=bogus\nRUN export -p UV_LINK_MODE=copy && {_UV_PIP}\n", ":5: ENV UV_LINK_MODE=bogus is"),
+        (f"ENV UV_LINK_MODE=bogus\nRUN readonly -p UV_LINK_MODE=copy; {_UV_PIP}\n", ":5: ENV UV_LINK_MODE=bogus is"),
+        (f"ENV UV_LINK_MODE=bogus\nRUN export -n UV_LINK_MODE=copy; {_UV_PIP}\n", ":5: ENV UV_LINK_MODE=bogus is"),
+        (f"RUN export -p UV_LINK_MODE=bogus; {_UV_PIP}\n", ":5: UV_LINK_MODE=bogus is not a value uv takes"),
+        (f"{_BASH}ENV UV_LINK_MODE=bogus\nRUN export -p UV_LINK_MODE=copy && {_UV_PIP}\n", None),
+        # Any other option of bash's (`-u`, `-i`, `-l`, `-n`) may change a value set then or later.
+        (
+            f"{_BASH}ENV UV_LINK_MODE=bogus\nRUN declare -u UV_LINK_MODE; UV_LINK_MODE=copy; {_UV_PIP}\n",
+            ":6: ENV UV_LINK_MODE=bogus is",
+        ),
+        (
+            f"{_BASH}ENV UV_LINK_MODE=bogus\nRUN declare -ix UV_LINK_MODE=copy; {_UV_PIP}\n",
+            ":6: ENV UV_LINK_MODE=bogus is",
+        ),
+        (
+            f"{_BASH}ENV UV_LINK_MODE=bogus\nRUN typeset -l UV_LINK_MODE; UV_LINK_MODE=copy {_UV_PIP}\n",
+            ":6: ENV UV_LINK_MODE=bogus is",
+        ),
+        (
+            f"{_BASH}ENV UV_LINK_MODE=bogus\nRUN export -n UV_LINK_MODE=copy; {_UV_PIP}\n",
+            ":6: ENV UV_LINK_MODE=bogus is",
+        ),
+        # A `set` word wheelgap can't read may be `-a`.
+        (f"RUN set -$FLAGS && UV_LINK_MODE=bogus && {_UV_PIP}\n", ":5: UV_LINK_MODE=bogus is not a value uv takes"),
+        (f"RUN set $OPTS; UV_LINK_MODE=bogus; {_UV_PIP}\n", ":5: UV_LINK_MODE=bogus is not a value uv takes"),
     ],
 )
 def test_dockerfile_requirements_reads_uv_setting_values_edges(tmp_path, body, error):
@@ -5905,6 +6284,54 @@ def test_dockerfile_requirements_reads_uv_setting_values_edges(tmp_path, body, e
     else:
         with pytest.raises(DockerfileError, match=error):
             _inputs(tmp_path, _UV + body)
+
+
+_FINAL = f"WORKDIR /app\nCOPY requirements.txt .\n{_UV}"
+
+
+@pytest.mark.parametrize(
+    ("dockerfile", "error"),
+    [
+        # A stage built FROM another may keep the parent's ARGs or not, by BuildKit version: a value made from one is
+        # checked as "" and as the parent's value.
+        (
+            f"FROM python:3.13 AS base\nARG MODE=1\nFROM base\n{_FINAL}"
+            f"ARG MODE\nENV UV_NO_CACHE=$MODE\nRUN {_UV_PIP}\n",
+            ":8:",
+        ),
+        (f"FROM python:3.13 AS base\nARG MODE=1\nFROM base\n{_FINAL}ENV UV_NO_CACHE=$MODE\nRUN {_UV_PIP}\n", ":7:"),
+        (f"FROM python:3.13 AS base\nARG MODE=x\nFROM base\n{_FINAL}ENV UV_HTTP_TIMEOUT=$MODE\nRUN {_UV_PIP}\n", ":7:"),
+        (f"FROM python:3.13 AS base\nARG MODE=7\nFROM base\n{_FINAL}ENV UV_HTTP_TIMEOUT=$MODE\nRUN {_UV_PIP}\n", None),
+        (
+            f"FROM python:3.13 AS base\nENV MODE=1\nFROM base\n{_FINAL}"
+            f"ARG MODE\nENV UV_NO_CACHE=$MODE\nRUN {_UV_PIP}\n",
+            None,
+        ),
+        (f"FROM python:3.13 AS base\nARG MODE\nFROM base\n{_FINAL}ENV UV_NO_CACHE=$MODE\nRUN {_UV_PIP}\n", ":7:"),
+        # A stage the final one doesn't build on sets nothing for it.
+        (
+            f"FROM python:3.13 AS b\nARG MODE=1\nFROM python:3.13\n{_FINAL}"
+            f"ARG MODE\nENV UV_NO_CACHE=$MODE\nRUN {_UV_PIP}\n",
+            ":8:",
+        ),
+        # /bin/sh is bash on RHEL's images: it exports a NAME=value before a special builtin.
+        (f"FROM registry.access.redhat.com/ubi9/python-311\n{_FINAL}RUN UV_LINK_MODE=bogus : && {_UV_PIP}\n", ":5:"),
+        # An image wheelgap doesn't know may export any UV_ name, so a bare refused value counts.
+        (f"FROM myorg/base:1\n{_FINAL}RUN UV_LINK_MODE=bogus; {_UV_PIP}\n", ":5:"),
+        # A parent's ARG may be "" or the parent's value: neither replaces a refused value.
+        (
+            f"FROM python:3.13 AS base\nARG MODE=7\nFROM base\n{_FINAL}"
+            f"ENV UV_HTTP_TIMEOUT=x\nENV UV_HTTP_TIMEOUT=$MODE\nRUN {_UV_PIP}\n",
+            ":7:",
+        ),
+    ],
+)
+def test_dockerfile_requirements_reads_uv_setting_values_across_stages(tmp_path, dockerfile, error):
+    if error is None:
+        assert _inputs(tmp_path, dockerfile, head="")[0] == [dockerfile.count("\n")]
+    else:
+        with pytest.raises(DockerfileError, match=f"{error} .*is not a value uv takes"):
+            _inputs(tmp_path, dockerfile, head="")
 
 
 @pytest.mark.parametrize(
@@ -6224,9 +6651,6 @@ _ANOTHER_INDEX = (
         ("pip -U install six", ":4: `pip -U`: only `install` is read of pip's"),
         ("uv pip --strict install --system six==1.16.0", ":4: .*only `install` is read of uv pip"),
         ("pip install six || true", ":4: `pip install six` is in a list with \\|\\|"),
-        # uv picks its own version for a range, so under uv a name must be pinned.
-        ("uv pip install --system six", ":4: uv pip install: six isn't pinned with ==, and uv and pip can pick"),
-        ("uv pip install --system 'six>=1.16'", ":4: uv pip install: six>=1.16 isn't pinned"),
         ("uv pip install six==1.16.0", ":4: uv pip install needs --system"),
         ("uv pip install --system --prerelease=allow six==1.16.0", ":4: uv pip install --prerelease=allow: .* for uv"),
     ],
@@ -6235,6 +6659,47 @@ def test_dockerfile_requirements_stops_on_install_lines_it_cant_read_as_names(tm
     with pytest.raises(DockerfileError, match=error) as excinfo:
         _named(tmp_path, f"RUN {run}\n")
     assert "secret" not in str(excinfo.value)
+
+
+def test_cli_dockerfile_inputs_propagates_uv_resolution_mode(tmp_path, capsys, fake_pypi, monkeypatch):
+    from wheelgap import cli
+
+    path = _context(
+        tmp_path,
+        "FROM python:3.13\n"
+        "WORKDIR /app\n"
+        "COPY pip-requirements.txt uv-requirements.txt ./\n"
+        "RUN pip install -r pip-requirements.txt\n"
+        "RUN uv pip install --system -r uv-requirements.txt\n"
+        "RUN pip install ranged==2.0\n"
+        "RUN uv pip install --system pythonranged==2.0\n",
+        ["pip-requirements.txt", "uv-requirements.txt"],
+    )
+
+    (tmp_path / "pip-requirements.txt").write_text("purewheel==3.1\n", encoding="utf-8")
+    (tmp_path / "uv-requirements.txt").write_text("unpinned==4.2\n", encoding="utf-8")
+
+    observed = {}
+    real_fill_all = cli.fill_all
+
+    def capture_modes(packages, **kwargs):
+        observed.update({package.name: package.uv_resolution for package in packages})
+        return real_fill_all(packages, **kwargs)
+
+    monkeypatch.setattr(cli, "fill_all", capture_modes)
+
+    assert main(["--dockerfile", str(path), "--dockerfile-inputs", "--json"]) == 0
+
+    assert observed == {
+        "purewheel": False,
+        "unpinned": True,
+        "ranged": False,
+        "pythonranged": True,
+    }
+
+    data = json.loads(capsys.readouterr().out)
+    assert len(data["packages"]) == 4
+    assert all(package["error"] is None for package in data["packages"])
 
 
 def test_cli_dockerfile_inputs_checks_the_names_an_install_line_names(tmp_path, capsys, fake_pypi):
@@ -6393,6 +6858,119 @@ def test_cli_dockerfile_inputs_pytorch_index_attributes_a_reused_file_to_the_ind
     assert len(torch) == 2
     assert all(set(row["results"].values()) == {"unknown"} and f"{path}:5:" in row["error"] for row in torch)
     assert fake_pypi == ["https://pypi.org/pypi/purewheel/3.1/json"]
+
+
+@pytest.mark.parametrize("index_option", ["--index-url ", "--extra-index-url="])
+@pytest.mark.parametrize(
+    ("setup_env", "uv_args"),
+    [
+        ("", "--system --no-cache"),
+        ("ENV UV_SYSTEM_PYTHON=1\n", ""),
+    ],
+)
+def test_cli_dockerfile_inputs_uv_pytorch_index_has_unknown_rows_without_lookups(
+    tmp_path, capsys, fake_pypi, index_option, setup_env, uv_args
+):
+    index = "https://download.pytorch.org/whl/cpu"
+    system_flag = f" {uv_args}" if uv_args else ""
+    path = _context(
+        tmp_path,
+        "FROM python:3.12-slim\nWORKDIR /app\nCOPY requirements.txt .\n"
+        f"{setup_env}"
+        f"RUN uv pip install{system_flag} torch==2.9.1+cpu torchvision {index_option}{index}\n"
+        "RUN uv pip install --system -r requirements.txt\n",
+    )
+    (tmp_path / "requirements.txt").write_text("Torch==2.9.1\npurewheel==3.1\n", encoding="utf-8")
+    argv = ["--dockerfile", str(path), "--dockerfile-inputs", "--no-cache"]
+    assert main([*argv, "--json", "--online", "--explain"]) == 1
+    out, err = capsys.readouterr()
+    report = json.loads(out)
+    line = 5 if setup_env else 4
+    assert report["dockerfile_packages"] == [
+        {
+            "dockerfile": str(path),
+            "line": line,
+            "installer": "uv pip",
+            "requirements": ["torch==2.9.1+cpu", "torchvision"],
+        }
+    ]
+    rows = report["packages"]
+    assert len(rows) == 4
+    for row in rows:
+        if row["name"] == "purewheel":
+            assert set(row["results"].values()) == {"wheel"}
+            assert row["error"] is None
+        else:
+            assert set(row["results"].values()) == {"unknown"}
+            assert f"{path}:{line}" in row["error"]
+            assert "doesn't read" in row["error"]
+    assert report["summary"]["complete"] is False
+    assert [(w["line"], w["kind"]) for w in report["dockerfile_warnings"]] == [(line, "may-install")]
+    assert index not in out + err
+    assert fake_pypi == ["https://pypi.org/pypi/purewheel/3.1/json"]
+
+
+@pytest.mark.parametrize(
+    "install_line",
+    [
+        "RUN uv pip install torch --index-url https://download.pytorch.org/whl/cpu\n",
+        "RUN uv pip install --system -r requirements.txt --index-url https://download.pytorch.org/whl/cpu\n",
+        "RUN uv pip install --system --system torch --index-url https://download.pytorch.org/whl/cpu\n",
+        "ENV UV_LINK_MODE=bogus\nRUN uv pip install --system torch --index-url https://download.pytorch.org/whl/cpu\n",
+        "RUN uv pip install --system torch --index-url https://user:indexsecret@download.pytorch.org/private\n",
+        # These would also replace what earlier lines installed, from PyTorch's index.
+        "RUN uv pip install --system -U torchvision --index-url https://download.pytorch.org/whl/cpu\n",
+        "RUN uv pip install --system --reinstall torchvision --index-url https://download.pytorch.org/whl/cpu\n",
+        "RUN uv pip install --system --reinstall-package pillow torchvision "
+        "--index-url https://download.pytorch.org/whl/cpu\n",
+    ],
+)
+def test_cli_dockerfile_inputs_uv_pytorch_index_refuses_bad_forms_without_lookups(
+    tmp_path, capsys, fake_pypi, install_line
+):
+    path = _context(tmp_path, f"FROM python:3.12\n{install_line}")
+    assert main(["--dockerfile", str(path), "--dockerfile-inputs", "--json"]) == 2
+    out, err = capsys.readouterr()
+    assert json.loads(out)["error"]["type"] == "DockerfileError"
+    assert f"{path}:" in err
+    assert "://" not in out + err
+    assert "indexsecret" not in out + err
+    assert fake_pypi == []
+
+
+@pytest.mark.parametrize(
+    ("install", "installer"),
+    [
+        ("--mount=type=cache,target=/root/.cache/pip pip install", "pip"),
+        ("--mount=type=cache,target=/root/.cache/uv uv pip install --system", "uv pip"),
+    ],
+)
+def test_cli_dockerfile_inputs_pytorch_index_reads_a_cache_mount_run(tmp_path, capsys, fake_pypi, install, installer):
+    path = _context(
+        tmp_path, f"FROM python:3.12\nRUN {install} torch==2.9.1 --index-url https://download.pytorch.org/whl/cpu\n"
+    )
+    assert main(["--dockerfile", str(path), "--dockerfile-inputs", "--json"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert [(p["line"], p["installer"], p["requirements"]) for p in report["dockerfile_packages"]] == [
+        (2, installer, ["torch==2.9.1"])
+    ]
+    assert fake_pypi == []
+
+
+def test_cli_dockerfile_inputs_uv_pytorch_index_flag_overrides_env_and_refuses_deps(tmp_path, capsys, fake_pypi):
+    path = _context(
+        tmp_path,
+        "FROM python:3.12\nENV UV_LINK_MODE=bogus\n"
+        "RUN uv pip --color never install --system --link-mode copy torch==2.9.1+cpu "
+        "--index-url https://download.pytorch.org/whl/cpu\n",
+    )
+    assert main(["--dockerfile", str(path), "--dockerfile-inputs", "--json"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["dockerfile_packages"][0]["installer"] == "uv pip"
+    assert fake_pypi == []
+    assert main(["--dockerfile", str(path), "--dockerfile-inputs", "--deps", "--json"]) == 2
+    assert "--deps" in json.loads(capsys.readouterr().out)["error"]["message"]
+    assert fake_pypi == []
 
 
 def test_cli_dockerfile_inputs_reads_a_dockerfile_that_only_names_packages(tmp_path, capsys, fake_pypi):
@@ -6580,6 +7158,22 @@ def test_cli_dockerfile_inputs_reads_a_multi_stage_dockerfile(tmp_path, capsys, 
         f"! {path} lines 9, 10, 11 run commands wheelgap can't see into, or copy files from another stage or image: "
         "any Python packages they bring are not in this answer."
     )
+
+
+def test_cli_dockerfile_inputs_reads_a_final_stage_that_uninstalls_pip(tmp_path, capsys, fake_pypi):
+    # #867: the install is in the builder stage; the final stage removes pip as a hardening step.
+    path = _context(
+        tmp_path,
+        "FROM python:3.12-slim AS builder\nWORKDIR /app\nCOPY requirements.txt .\n"
+        + _INSTALL
+        + "FROM builder\nRUN python -m pip uninstall -y pip\n",
+    )
+    argv = ["--dockerfile", str(path), "--dockerfile-inputs", "-t", "linux-x86_64", "--json"]
+    assert main(argv) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert [p["name"] for p in data["packages"]] == ["purewheel"]
+    assert [entry["line"] for entry in data["dockerfile_inputs"]] == [4]
+    assert data["dockerfile_warnings"] == []
 
 
 def test_cli_dockerfile_inputs_says_when_the_system_package_manager_installs_python_packages(

@@ -1,7 +1,7 @@
 # Set up wheelgap-mcp in your agent
 
 `wheelgap-mcp` is wheelgap's [MCP](https://modelcontextprotocol.io/) server. It
-runs over stdio and gives an agent eight read-only tools: `check_package`,
+runs over stdio and gives an agent nine read-only tools: `check_project`, `check_package`,
 `check_lockfile`, `check_dockerfile`, `check_dist`, `diff_lockfiles`, `explain_install_failure`,
 `suggest_targets` and `list_targets`. Every
 client below starts it with the same command:
@@ -20,17 +20,33 @@ too.
 
 ## Tools
 
-All eight are read-only. Package checks look packages up on PyPI, or on a mirror of PyPI's JSON API set with
+All nine are read-only. Package checks look packages up on PyPI, or on a mirror of PyPI's JSON API set with
 `WHEELGAP_INDEX_URL` in the server's environment (not a `/simple` URL).
-After 0.14.0, any tool that looks up packages rejects a `/simple` `WHEELGAP_INDEX_URL`
-before making a lookup; `check_package`, `explain_install_failure` and `diff_lockfiles` used to
-return `unknown` instead.
+Any tool that looks up packages rejects a `/simple` `WHEELGAP_INDEX_URL`
+before making a lookup; before 0.15.0, `check_package`, `explain_install_failure` and `diff_lockfiles`
+returned `unknown` instead.
 The tools that check a project's files also
 read `index-url` in `[tool.wheelgap]`, a simple index whose URL has no credentials (see
 [private indexes](how-it-works.md#private-indexes)); an index that needs credentials is for `wheelgap --index-url` on
 the command line. `list_targets` and `suggest_targets` contact nothing. Like wheelgap the server needs nothing beyond
 `packaging`.
 
+- `check_project`: start here when checking a project folder.
+  Pass only `path`. It finds the same input as the CLI, reports it in
+  `directory_inputs`, and discovers Python and platforms from
+  `[tool.wheelgap]`, then a single Dockerfile at the project root (its final
+  image, whose glibc or musl version wins over `[tool.wheelgap]`'s, as with
+  `--dockerfile`), then `.python-version` for Python and `[tool.uv]
+  required-environments` for platforms, then CI findings. Explicit
+  configuration wins per axis. `targets_from` explains where each axis came
+  from, including file and line for CI findings. Missing or ambiguous
+  targets return `ok: null` and `passes: null`, not a compatibility verdict:
+  so do several Dockerfiles, one that isn't at the root, a Dockerfile that
+  can't be read, and CI files that can't be read when CI supplies an axis.
+  Otherwise the answer is the same as `check_lockfile` with `fix: true`;
+  offline projects keep offline mode and omit network-dependent fixes.
+  Confirm CI and Docker image defaults match the intended deployment.
+  This checks the selected project input, not every Dockerfile install.
 - `check_package`: one package, the latest release or a given version, on each
   target. `explain: true` adds why each target with a gap can't use its
   wheels, and `dependencies: true` checks what it installs too. The response's
@@ -92,7 +108,7 @@ the command line. `list_targets` and `suggest_targets` contact nothing. Like whe
   uv's ``Failed to build `NAME==VERSION` ``, Poetry's build-backend note (normal
   or `-v` output) and `pdm install -v` output. PDM's normal output is refused,
   since it doesn't say which index a package came from; colour codes and GitHub
-  Actions timestamps are fine. **After 0.14.0:** Docker BuildKit output (`#12 28.56 `
+  Actions timestamps are fine. Docker BuildKit output (`#12 28.56 `
   and `28.56 ` prefixes) is fine too; pip's `Getting requirements to build wheel`,
   `Preparing metadata` and `pip subprocess to install build dependencies` (since pip 25.3, `installing build dependencies for NAME`) failures count, for the sdist collected last; a version
   pip's lines don't name comes from an exact pin on a `pip install` line in the
@@ -167,6 +183,12 @@ tool has one. `check_lockfile` and `check_dist` read the project's `pyproject.to
 before the built-in default: the lockfile's folder for `check_lockfile`, and
 for `check_dist` the nearest folder above the dist folder with a
 `pyproject.toml`.
+
+#### `check_project`
+
+| Argument | Type | Default | Description |
+| --- | --- | --- | --- |
+| `path` | string | required | Project directory, absolute path, `file://` URI or path relative to client roots. |
 
 #### `check_package`
 
@@ -303,6 +325,9 @@ No arguments.
 - each entry of `gaps` gets `fix`, by target (labelled like `results`): its way out, as
   [`packages[].fix`](output.md#fix) of `--json --fix`: `upgrade` (a newer release has the wheel, with `version` and
   `how`) first, then `gap_wheel`, else `none` with a `reason`; and `fix_summary` counts them.
+  `fix_commands` carries the same structured upgrade advice as the CLI, with full Python and platform labels in
+  `targets` and `expect`. Entries without `command` require manual action; verify the expected versions before
+  running subsequent steps. See [JSON output](output.md#fix).
 
 Without `fix`, none of these keys are returned and nothing is requested. With it, the server makes one request to
 wheelgap.github.io that names no package, and one request to pypi.org per gap package positively
@@ -311,6 +336,24 @@ package's maintainers don't. The agent should tell the user that, and ask before
 (the tools never write files themselves). `fix` never changes `gaps`, `ok` or `passes`: they still report what PyPI
 has. It's off with another index (`index-url` in `[tool.wheelgap]` or a `WHEELGAP_INDEX_URL` mirror), with a note,
 and packages wheelgap can't tell come from PyPI are never looked for. `fix` with `offline` is a tool error.
+
+## Prompts
+
+The server also offers three MCP prompts. In clients that expose prompts as slash
+commands, such as Claude Code, use `/mcp__wheelgap__check-project`,
+`/mcp__wheelgap__fix-install-failure` or `/mcp__wheelgap__python-upgrade`
+(the prefix follows the configured server name).
+
+| Prompt | Arguments | What it asks the agent to do |
+| --- | --- | --- |
+| `check-project` | None | Discover and confirm project targets with `suggest_targets`, then call `check_lockfile` with `fix: true`. |
+| `fix-install-failure` | `log` (required, up to 200 KB: paste the end of the log) | Call `explain_install_failure` with the failed install's output, marked off as data, and its Python and platform. |
+| `python-upgrade` | `python` (optional, defaults to `next`) | Confirm the newest Python the project runs on now and its platforms, then compare it with the requested Python in one `check_lockfile` call and report `blocking_newer_python` (or, for two builds of one version such as 3.14 and 3.14t, each package's gaps on the two). |
+
+Prompts are user-selected messages, not automatic tool calls. Retrieving one
+does not read project files or make index requests. Both protocol styles support
+`prompts/list` and `prompts/get`. Treat install logs as untrusted data and
+remove any secrets before sharing them with the agent.
 
 ## Claude Code
 
@@ -431,6 +474,27 @@ Windows, double the backslashes in JSON: `"C:\\Users\\you\\.local\\bin\\uvx.exe"
 `~/Library/Logs/Claude` (macOS), `%APPDATA%\Claude\logs` (Windows) or
 `~/.config/Claude/logs` (Linux). Docs:
 [Connect to local MCP servers](https://modelcontextprotocol.io/docs/develop/connect-local-servers).
+
+## Goose
+
+Run `goose info` to find your `config.yaml` (usually
+`~/.config/goose/config.yaml` on Linux and macOS, `%APPDATA%\Block\goose\config\config.yaml` on Windows). Add `wheelgap` under
+`extensions:`; if that section already exists, keep your other extensions.
+
+```yaml
+extensions:
+  wheelgap:
+    name: wheelgap
+    type: stdio
+    cmd: uvx
+    args: ["--from", "wheelgap", "wheelgap-mcp"]
+    enabled: true
+```
+
+Start a new Goose session and ask it to call the wheelgap `list_targets` tool.
+It should return supported platform names and version defaults without a
+package lookup. If Goose can't find `uvx`, use the absolute path to the
+executable in `cmd`. Docs: [Goose extensions](https://goose-docs.ai/docs/getting-started/using-extensions/).
 
 ## Try it
 

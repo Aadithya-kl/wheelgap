@@ -1,14 +1,14 @@
 [project]
 name = "wheelgap"
-version = "0.14.0"
-description = "Find the Python dependencies that have no prebuilt wheel for your target platform, before your Docker build does."
+version = "0.18.0"
+description = "Stop Python dependencies from running their own build code at install: find the packages with no wheel for your platforms, and the uv or pip settings that refuse every other build."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Patrick Ballard" }]
 requires-python = ">=3.11"
 dependencies = ["packaging>=26.3"]
-keywords = ["wheels", "packaging", "pypi", "uv", "lockfile", "docker", "alpine", "musllinux", "free-threading", "arm64"]
+keywords = ["wheels", "packaging", "pypi", "uv", "lockfile", "docker", "alpine", "musllinux", "free-threading", "arm64", "supply-chain", "no-build"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: Console",
@@ -53,3 +53,4 @@ files = ["src", "scripts/check_projects.py"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+faulthandler_timeout = 120

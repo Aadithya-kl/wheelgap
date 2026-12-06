@@ -74,10 +74,12 @@ from .cli import (
     libc_versions,
     load_config,
     load_uv_targets,
+    musl_docker_names,
     project_dir,
     read_python_version,
     release_lookups,
 )
+from .dockerfile import DockerfileError, ImageTarget, read_dockerfile
 from .logsafe import guarded_output
 from .pypi import check_index_url
 from .sources import (
@@ -378,6 +380,7 @@ def behind_missing(
     new: Source,
     targets: list[Target],
     installed: dict[Target, dict[int, Parent]] | None = None,
+    old_of: dict[Target, Target] | None = None,
 ) -> dict[Target, dict[str, list[str]]]:
     """Per target, the NEW side's packages whose gap compare() shows without counting (#808), each with the nearest
     blockers (see blocker()) it's behind. Only a gap that is new on the target is looked at (a new package's, or one
@@ -400,7 +403,8 @@ def behind_missing(
       one a workspace member other than the project reaches, or one reached from an install _installs() can't
       work out (a lock with `conflicts`, a virtual workspace, an extra or group the OLD lock doesn't have).
 
-    `installed`: the NEW side's reachable() per target, if already worked out (add_skipped does)."""
+    `installed`: the NEW side's reachable() per target, if already worked out (add_skipped does). `old_of`: the old
+    side's own target for each new one, when the sides run on different Pythons (#870)."""
     if new.edges is None or new.uv_packages is None:
         return {}
     candidates: dict[Target, list[str]] = {}
@@ -451,7 +455,7 @@ def behind_missing(
             if any(entry is None for entry in starts_here):
                 continue
             if all(
-                (was := installs(old, entry, t)) is not None
+                (was := installs(old, entry, (old_of or {}).get(t, t))) is not None
                 and any(b in was for b in names)
                 and (now := installs(new, entry, t)) is not None
                 and any(b in now for b in blockers)
@@ -480,12 +484,20 @@ class Report:
     not_counted_lines: list[str] = field(default_factory=list)
     # Per target with something in not_counted: its `target` label, the `blockers` and a `reason`.
     blocked_targets: list[dict] = field(default_factory=list)
+    # When the two sides run on different Pythons or images (#870): each side's `pythons`, where they came `from`, and
+    # its `image` with --dockerfile. None when both sides are checked on the same targets.
+    interpreter: dict | None = None
+    # The Python wheelgap runs on, when neither side named one (no -p, no --dockerfile, and no [tool.wheelgap] python
+    # or .python-version on either side): both were checked on it, which may not be where the project runs.
+    running_python: str | None = None
 
 
 SIDES = ("old", "new")
 
 
-def not_covered(sources: list[Source], targets: list[Target]) -> dict[Target, dict]:
+def not_covered(
+    sources: list[Source], targets: list[Target], old_of: dict[Target, Target] | None = None
+) -> dict[Target, dict]:
     """The targets whose Python either side's requires-python leaves out, as the main command finds them
     (pythons_outside_lock), each with the sides that leave it out and why, for compare()'s `skip`.
 
@@ -499,16 +511,34 @@ def not_covered(sources: list[Source], targets: list[Target]) -> dict[Target, di
     - only the new one: the change itself dropped that Python (`uv sync` there now fails). That's said as the change's
       doing (not_compared_note, and the Action's warning), but it stays a note: exit 1 means `worse` or `new` lists
       something, and a lock's own range isn't a wheel gap;
-    - only the old one: the range widened, and the new lock's gaps on that Python aren't shown."""
+    - only the old one: the range widened, and the new lock's gaps on that Python aren't shown.
+
+    `old_of` (pair_targets): when the sides run on different Pythons (#870), the old side's target for each new one;
+    the old lock is then judged on its own Python. A new Python the lock leaves out is said as such: the change moved
+    to a Python the lock wasn't made for, and `uv sync` there fails."""
+    # Each new target's own target on each side: the same one, or with `old_of`, the old side's.
+    own: list[dict[Target, Target]] = [
+        {t: t for t in targets} if old_of is None else {t: old_of[t] for t in targets if t in old_of},
+        {t: t for t in targets},
+    ]
     left_out: dict[Target, list[int]] = {}
     for i, source in enumerate(sources):
-        outside = set(pythons_outside_lock(source, targets))
-        for t in targets:
-            if t.python in outside:
+        outside = set(pythons_outside_lock(source, list(own[i].values())))
+        for t, side_target in own[i].items():
+            if side_target.python in outside:
                 left_out.setdefault(t, []).append(i)
     out = {}
     for t, sides in left_out.items():
         specs = {sources[i].requires_python for i in sides}
+        was = own[0].get(t, t)
+        moved = was.python != t.python
+        if sides == [1] and moved:  # the change moved to a Python the new lock leaves out
+            reason = (
+                f"the new side runs Python {t.python} (the old one {was.python}), which the new lockfile's "
+                f"requires-python ({sources[1].requires_python}) leaves out"
+            )
+            out[t] = {"sides": ["new"], "python": t.python, "reason": reason, "moved": True}
+            continue
         if sides == [1]:  # the change dropped this Python: say it as the change's doing
             old = sources[0].requires_python or (
                 _pdm_pythons(sources[0].pdm_targets) if sources[0].pdm_targets else "any"
@@ -524,7 +554,8 @@ def not_covered(sources: list[Source], targets: list[Target]) -> dict[Target, di
             locked = " and ".join(
                 f"the {SIDES[i]} lockfile is locked for Python {sources[i].requires_python}" for i in sides
             )
-        reason = f"{locked}, which leaves out Python {t.python}"
+        python = was.python if sides == [0] else t.python
+        reason = f"{locked}, which leaves out Python {python}"
         out[t] = {"sides": [SIDES[i] for i in sides], "python": t.python, "reason": reason}
     return out
 
@@ -534,23 +565,39 @@ def _pdm_pythons(entries: list[dict]) -> str:
 
 
 def pdm_not_covered(
-    locked: list[list[dict]], targets: list[Target], ranges: list[str | None] | None = None
+    locked: list[list[dict]],
+    targets: list[Target],
+    ranges: list[str | None] | None = None,
+    old_of: dict[Target, Target] | None = None,
 ) -> dict[Target, dict]:
     """not_covered for pdm.lock sides: the targets whose Python none of a side's `[[metadata.targets]]` takes, on any
     platform (`locked` is each side's targets, empty for a side that isn't a pdm.lock or records none). As for a
     uv.lock's requires-python, `pdm install` refuses the lock there, so its gaps there aren't the change's; diff leaves
     the target out, with a note, rather than refusing the run as the main command does. A Python only some patch
     releases of which a target takes (pdm_python_value None) isn't left out here: the check says it can't tell.
-    `ranges`: each side's requires-python when it isn't a pdm.lock (a uv.lock's), for the reason's "old: ..."."""
+    `ranges`: each side's requires-python when it isn't a pdm.lock (a uv.lock's), for the reason's "old: ...".
+    `old_of` (pair_targets): the old side is judged on its own target, as in not_covered()."""
     out: dict[Target, dict] = {}
     for t in targets:
+        was = (old_of or {}).get(t, t)
         sides = [
             i
             for i, entries in enumerate(locked)
             if entries
-            and not any(pdm_python_value(entry.get("requires_python", ""), t) is not False for entry in entries)
+            and (i == 1 or old_of is None or t in old_of)
+            and not any(
+                pdm_python_value(entry.get("requires_python", ""), t if i == 1 else was) is not False
+                for entry in entries
+            )
         ]
         if not sides:
+            continue
+        if sides == [1] and was.python != t.python:  # the change moved to a Python the new lock's targets leave out
+            reason = (
+                f"the new side runs Python {t.python} (the old one {was.python}), which the new lockfile's "
+                f"`pdm lock` targets ({_pdm_pythons(locked[1])}) leave out"
+            )
+            out[t] = {"sides": ["new"], "python": t.python, "reason": reason, "moved": True}
             continue
         if sides == [1]:
             old = _pdm_pythons(locked[0]) if locked[0] else (ranges or [None])[0] or "any"
@@ -566,7 +613,7 @@ def pdm_not_covered(
         out[t] = {
             "sides": [SIDES[i] for i in sides],
             "python": t.python,
-            "reason": f"{locked_for}, which leaves out Python {t.python}",
+            "reason": f"{locked_for}, which leaves out Python {was.python if sides == [0] else t.python}",
         }
     return out
 
@@ -594,8 +641,14 @@ def not_compared_notes(report: Report) -> list[str]:
     (only the new lock leaves it out), said as the change's doing, then the others."""
     dropped: dict[tuple[str, str], list[str]] = {}
     other: dict[str, list[str]] = {}
+    moved: dict[str, list[str]] = {}
+    unpaired: list[str] = []
     for entry in report.not_compared:
-        if entry["sides"] == ["new"]:
+        if entry.get("unpaired"):
+            unpaired.append(entry["target"])
+        elif entry.get("moved"):
+            moved.setdefault(entry["reason"], []).append(entry["target"])
+        elif entry["sides"] == ["new"]:
             dropped.setdefault((entry["python"], entry["reason"]), []).append(entry["target"])
         else:
             other.setdefault(entry["reason"], []).append(entry["target"])
@@ -609,6 +662,21 @@ def not_compared_notes(report: Report) -> list[str]:
         + f"). Not compared: {', '.join(labels)}; the drop doesn't count as worse"
         for (python, reason), labels in dropped.items()
     ]
+    notes += [
+        f"{reason}, so installing the new lock there fails ("
+        + (
+            "pdm install refuses a lock none of whose targets take the Python"
+            if "`pdm lock` targets" in reason
+            else "uv sync refuses a lock on a Python outside its requires-python"
+        )
+        + f"). Not compared: {', '.join(labels)}"
+        for reason, labels in moved.items()
+    ]
+    if unpaired:
+        notes.append(
+            f"didn't compare {', '.join(unpaired)}: the old side has no target on that platform to compare with, so "
+            "nothing there counts as worse"
+        )
     if other:
         reasons = "; ".join(f"{', '.join(labels)}: {reason}" for reason, labels in other.items())
         notes.append(
@@ -787,6 +855,10 @@ def json_report(report: Report, targets: list[Target], fixes: Fixes | None = Non
     out: dict[str, object] = {
         "version": __version__,
         "targets": [{"label": t.label(multi_py), "python": t.python, "platform": t.platform} for t in targets],
+        # Only when the sides run on different Pythons or images (#870): `targets` are the new side's.
+        **({"interpreter": report.interpreter} if report.interpreter else {}),
+        # Only when neither side named a Python, so both were checked on the one wheelgap runs on.
+        **({"running_python": report.running_python} if report.running_python else {}),
         "worse": report.worse,
         "new": report.new,
         "unchecked": report.unchecked,
@@ -982,7 +1054,8 @@ def read_git_ref(ref: str, path: str, into: Path) -> str:
 
     The pyproject.toml and uv.toml next to it at that ref come along when there are some: an older poetry.lock
     takes its direct dependencies from pyproject.toml, and a uv.lock its no-build and no-binary settings from either,
-    so leaving them behind would change the answer for that side.
+    so leaving them behind would change the answer for that side. So does its .python-version, which (without -p)
+    says which Python that side runs on (#870).
     """
     done = _git_blob(ref, path)
     if done.returncode != 0:
@@ -994,7 +1067,7 @@ def read_git_ref(ref: str, path: str, into: Path) -> str:
     out = side / posixpath.basename(posix)
     out.write_bytes(done.stdout)
     folder = posixpath.dirname(posix)
-    for config in ("pyproject.toml", "uv.toml"):
+    for config in ("pyproject.toml", "uv.toml", ".python-version"):
         if out.name == config:
             continue
         found = _git_blob(ref, f"{folder}/{config}" if folder else config)
@@ -1004,7 +1077,7 @@ def read_git_ref(ref: str, path: str, into: Path) -> str:
 
 
 def _config_inputs(new_input: str, *, deps: bool) -> list[str]:
-    """Working-tree path(s) to search for pyproject.toml and .python-version for the NEW input."""
+    """Working-tree path(s) to search for the NEW input's shared project settings."""
     if deps:
         return []
     if (ref := git_ref_input(new_input)) is not None:
@@ -1047,6 +1120,159 @@ def lock_default_targets(paths: list[Path], targets: list[Target]) -> tuple[list
             return targets, None
     narrowed, left_out = narrow_to_lock_environments(sources, targets, every=True)
     return narrowed, lock_environments_note(sources, left_out, narrowed, "default targets") if left_out else None
+
+
+# Each side's Python (#870). With -p both sides are checked on the Pythons given, as before. Without it, a side takes
+# its Python from its own image (--dockerfile), else its own project ([tool.wheelgap] python, else .python-version),
+# else the other side's, else the running Python: so a pull request that only moves the project to a new Python (a
+# base image bump, a .python-version bump) is compared across that move, and one that changes neither compares as
+# before.
+
+
+@dataclass
+class SideSetting:
+    """What one side itself says about where it runs: its image's, else its project's Pythons, and where from."""
+
+    pythons: list[str] | None = None
+    where: str | None = None  # "the Dockerfile", "[tool.wheelgap] python", ".python-version"
+    image: ImageTarget | None = None
+    dockerfile: str | None = None  # the Dockerfile as named, for notes
+
+
+def project_python(path: str, *, strict: bool = False) -> SideSetting:
+    """The Python the project beside an input sets: [tool.wheelgap] python in its pyproject.toml, else its
+    .python-version. Use strict mode for the new side so invalid settings fail the check."""
+    pyproject = find_pyproject([path])
+    if pyproject is not None:
+        try:
+            python = load_config(pyproject).get("python")
+            if python:
+                make_targets(list(python), ["linux-x86_64"])  # a value -p would refuse: same note
+        except (SourceError, TargetError, tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as e:
+            if strict:
+                if isinstance(e, SourceError) and str(pyproject) in str(e):
+                    raise
+                raise SourceError(f"{pyproject}: {e}") from None  # name the file, as a Python error doesn't
+            # Only the old side's Python is wanted from it: a table the change fixes mustn't fail the check.
+            print(f"wheelgap: note: the old side's [tool.wheelgap] isn't read ({e})", file=sys.stderr)
+            python = None
+        if python:
+            return SideSetting(list(python), "[tool.wheelgap] python")
+    versions = read_python_version(project_dir([path]))
+    return SideSetting(versions, ".python-version") if versions else SideSetting()
+
+
+def _image(path: Path, shown: str) -> ImageTarget:
+    """--dockerfile's final image, with the Dockerfile named as typed in any error."""
+    try:
+        return read_dockerfile(path)
+    except DockerfileError as e:
+        raise DockerfileError(str(e).replace(str(path), shown, 1)) from None
+
+
+def old_dockerfile(dockerfile: str, old_dockerfile: str | None, old_ref: str | None, into: Path) -> Path | None:
+    """The OLD side's copy of --dockerfile: --old-dockerfile, else the same path at the OLD input's git ref (None when
+    the Dockerfile isn't there at that ref), else the same file (two plain paths share it)."""
+    if old_dockerfile is not None:
+        return Path(old_dockerfile)
+    if old_ref is None:
+        return Path(dockerfile)
+    posix = dockerfile.replace("\\", "/")
+    if posixpath.isabs(posix) or _DRIVE.match(dockerfile):
+        return Path(dockerfile)  # not a path in the repository: both sides read it as it is
+    found = _git_blob(old_ref, posix if posix.startswith("./") else f"./{posix}")
+    if found.returncode != 0:
+        return None  # added by the change: the old side has no image of its own
+    folder = into / "old-dockerfile"
+    folder.mkdir(exist_ok=True)
+    out = folder / "Dockerfile"
+    out.write_bytes(found.stdout)
+    return out
+
+
+def side_targets(
+    args: argparse.Namespace,
+    config: dict,
+    platforms: list[str],
+    sides: list[SideSetting],
+    defaults: dict,
+) -> list[list[Target]]:
+    """Each side's targets. Its Pythons: -p, else its own (see SideSetting), else the other side's, else the running
+    Python. Its platforms: -t or [tool.wheelgap] targets (with an Alpine image, Docker names mean musl), else its
+    image's platform, else the other side's, else the defaults. glibc and musl: the flags, else its image's."""
+    images = [side.image or other.image for side, other in zip(sides, sides[::-1], strict=True)]
+    out = []
+    for side, other, image in zip(sides, sides[::-1], images, strict=True):
+        pythons = args.python or (([image.python] if image else None) or side.pythons or other.pythons) or None
+        side_platforms = list(platforms)
+        side_config = dict(config)
+        if image is not None:
+            if side_platforms and image.platform.startswith("musl-"):
+                side_platforms = [musl_docker_names(item) for item in side_platforms]
+            elif not side_platforms:
+                side_platforms = [image.platform]
+            side_config.update({k: v for k, v in (("glibc", image.glibc), ("musl", image.musl)) if v})
+        glibc, musl = libc_versions(args, side_config)
+        out.append(make_targets(pythons, side_platforms or None, glibc=glibc, musl=musl, **defaults))
+    return out
+
+
+def _arch(platform: str) -> str:
+    """A Linux platform's architecture whatever its libc (`linux-x86_64` and `musl-x86_64` are both `x86_64`), so an
+    image that moved between Debian and Alpine pairs its targets; any other platform is itself."""
+    family, _, arch = platform.partition("-")
+    return f"linux:{arch}" if family in ("linux", "musl") else platform
+
+
+def pair_targets(new: list[Target], old: list[Target]) -> dict[Target, Target]:
+    """For each new target, the old target it's compared with.
+
+    The platform: the same one, else the same architecture across a change of libc (an image moved from Debian to
+    Alpine: musl-x86_64 with linux-x86_64), else, when each side has one platform, that one. The Python: the same one,
+    else the old side's newest of the same kind (a GIL Python with a GIL one, a free-threaded one with a free-threaded
+    one: many packages have a 3.14 wheel and no 3.14t one, so 3.15 compared with 3.14t would hide their gaps), else the
+    newest of the other kind (3.14t with 3.14). A new target with no old one is left out of the comparison."""
+
+    def newest(t: Target) -> tuple[int, int]:
+        return t.major, t.minor
+
+    one = len({t.platform for t in old}) == 1 and len({t.platform for t in new}) == 1
+    out = {}
+    for t in new:
+        same = [o for o in old if o.platform == t.platform]
+        same = same or [o for o in old if _arch(o.platform) == _arch(t.platform)] or (list(old) if one else [])
+        if not same:
+            continue
+        exact = [o for o in same if (o.major, o.minor, o.freethreaded) == (t.major, t.minor, t.freethreaded)]
+        kind = [o for o in same if o.freethreaded == t.freethreaded]
+        out[t] = exact[0] if exact else max(kind or same, key=newest)
+    return out
+
+
+def rekey(packages: dict[str, Package], old_of: dict[Target, Target], targets: list[Target]) -> dict[str, Package]:
+    """The OLD side's packages keyed by the new side's targets: each new target gets what its old target had."""
+    out = {}
+    for key, pkg in packages.items():
+        out[key] = Package(
+            pkg.name,
+            pkg.versions,
+            {t: pkg.statuses.get(old_of[t], Status.NOT_NEEDED) if t in old_of else Status.NOT_NEEDED for t in targets},
+            skips={t: pkg.skips[old_of[t]] for t in targets if t in old_of and old_of[t] in pkg.skips},
+            direct={t: pkg.direct[old_of[t]] for t in targets if t in old_of and old_of[t] in pkg.direct},
+            only_missing={t for t in targets if t in old_of and old_of[t] in pkg.only_missing},
+        )
+    return out
+
+
+def interpreter_line(info: dict) -> str:
+    """The text report's first line when the sides run on different Pythons or images."""
+    old, new = info["old"], info["new"]
+    if "image" in old and "image" in new and old["image"] != new["image"]:
+        moved = f"{old['image']} → {new['image']}"
+    else:
+        moved = f"Python {', '.join(old['pythons'])} → {', '.join(new['pythons'])}"
+    where = {side["from"] for side in (old, new) if side.get("from")}
+    return f"{moved}" + (f" (from {' and '.join(sorted(where))})" if where else "") + ":"
 
 
 # The main command's way to a simple index, which diff doesn't have.
@@ -1131,6 +1357,18 @@ def _main(argv: list[str] | None, prog: str) -> int:
         metavar="N",
         help=f"minimum Android API level for android-* targets (default: {DEFAULT_ANDROID_API})",
     )
+    p.add_argument(
+        "--dockerfile",
+        metavar="PATH",
+        help="take each side's Python, platform and glibc or musl from this Dockerfile's final image, as wheelgap "
+        "--dockerfile does: the new side's from PATH, the old side's from PATH at the old input's git ref "
+        "(REF:PATH), so a base image bump is compared across the move. -p and -t still win",
+    )
+    p.add_argument(
+        "--old-dockerfile",
+        metavar="PATH",
+        help="with --dockerfile, the old side's Dockerfile when the old input isn't a git ref",
+    )
     p.add_argument("--json", action="store_true", help="print one JSON object instead of the text report")
     p.add_argument(
         "--deps",
@@ -1144,6 +1382,10 @@ def _main(argv: list[str] | None, prog: str) -> int:
         "gap wheel (looks the gap packages up on PyPI and reads wheelgap's gap wheel list)",
     )
     args = p.parse_args(argv)
+    if args.old_dockerfile is not None and args.dockerfile is None:
+        p.error("--old-dockerfile needs --dockerfile")
+    if args.dockerfile is not None and args.deps:
+        p.error("--dockerfile works on two lockfiles, not with --deps")
     if args.fix and args.deps:
         print("wheelgap: error: --fix works on two lockfiles, not with --deps", file=sys.stderr)
         if args.json:
@@ -1162,62 +1404,9 @@ def _main(argv: list[str] | None, prog: str) -> int:
         if pyproject:
             _refuse_index_url(config, str(pyproject))
         glibc, musl = libc_versions(args, config)
-        pythons = args.python or config.get("python") or read_python_version(project_dir(config_inputs)) or None
-        platforms = args.target or config.get("targets", [])
-        if not platforms and pyproject:
-            platforms = load_uv_targets(pyproject, pythons or [running_python()])
-            if platforms:
-                note = (
-                    f"wheelgap: note: targets from {pyproject} [tool.uv] required-environments: {', '.join(platforms)}"
-                )
-                if any(p.startswith("musl-") for p in platforms):
-                    note += "; Linux markers select both glibc and musl targets"
-                print(note, file=sys.stderr)
-        targets = make_targets(
-            pythons,
-            platforms or None,
-            glibc=glibc,
-            musl=musl,
-            macos=args.macos or config.get("macos", DEFAULT_MACOS),
-            ios=args.ios or config.get("ios", DEFAULT_IOS),
-            android_api=args.android_api or config.get("android-api", DEFAULT_ANDROID_API),
-        )
-        if next_note := next_python_note(pythons or []):
-            print(f"wheelgap: note: {next_note}", file=sys.stderr)
-        new_file: Source | None = None  # the new side's source, when it's a file on disk (not git's REF:PATH)
-        sides = []
-        sources = []
-        rows: list[Row] = []
-        pdm_skip: dict[Target, dict] = {}
-        installed: dict[Target, dict[int, Parent]] | None = None  # the NEW side's, from add_skipped
-        if args.deps:
-            if (index_variable := origin.index_env()) is not None:
-                raise SourceError(
-                    f"--deps resolves from PyPI, but {index_variable} may point to another index; "
-                    "unset it or compare lockfiles instead"
-                )
-            pins = []
-            for spec in (args.old, args.new):  # both checked before either is looked up
-                if Path(spec).exists():
-                    raise SourceError(
-                        "--deps takes two pinned package specs, not local files; omit --deps for lockfiles"
-                    )
-                pins.append(_pinned_spec(spec))
-            for pin in pins:
-                # A resolver refusal raises DepsError (exit 2); a package it couldn't read is `unknown`, which
-                # compares as it does for lockfiles.
-                results = check_packages([pin], targets, deps=True)
-                # A release PyPI doesn't have isn't an error to the resolver (it's `unknown`), but here it would
-                # report the other side's whole tree, or the package itself, as a change.
-                root = canonicalize_name(Requirement(pin[0]).name)
-                if not any(canonicalize_name(r.name) == root and r.version for r in results):
-                    raise SourceError(f"--deps couldn't find {pin[0]}=={pin[1]} on PyPI")
-                sides.append(merge(results, targets))
-                # rows stays empty: comment suggestions are only for lockfiles.
-                sources.append(Source("api", pypi_only=True))
-        else:
-            with tempfile.TemporaryDirectory(prefix="wheelgap-diff-") as tmp:
-                read = []
+        with tempfile.TemporaryDirectory(prefix="wheelgap-diff-") as tmp:
+            read = []
+            if not args.deps:
                 for path in (args.old, args.new):
                     ref = git_ref_input(path)
                     if ref is None and not os.path.exists(path):
@@ -1226,36 +1415,185 @@ def _main(argv: list[str] | None, prog: str) -> int:
                     read.append((read_git_ref(*ref, Path(tmp)) if ref is not None else path, ref))
                 for (path, _), label in zip(read, (args.old, args.new), strict=True):
                     _input_index_url(path, label)  # before any lookup, for either side
-                if not platforms:
+            # The old side's own Python, read now so it can stand in for an unpinned new side's when markers are
+            # matched below, as it does when the targets are made.
+            old_set = project_python(read[0][0]) if read and not args.python else SideSetting()
+            local_pythons = config.get("python") or read_python_version(project_dir(config_inputs))
+            where = "[tool.wheelgap] python" if config.get("python") else ".python-version"
+            local_set = SideSetting(local_pythons, where) if local_pythons else SideSetting()
+            if args.python:
+                new_set = SideSetting()
+            elif read and (new_ref := read[1][1]) is not None:
+                try:
+                    new_set = project_python(read[1][0], strict=True)
+                except SourceError as e:
+                    # Name the ref's file as typed, not the temporary copy that's gone after the run.
+                    folder = posixpath.dirname(new_ref[1].replace("\\", "/"))
+                    shown = f"{new_ref[0]}:{folder}/" if folder else f"{new_ref[0]}:"
+                    copy = str(Path(read[1][0]).parent) + os.sep
+                    raise SourceError(str(e).replace(copy, shown)) from None
+                if not new_set.pythons and not old_set.pythons:
+                    # Neither ref names a Python: the working tree's (an uncommitted or ignored .python-version)
+                    # still sets both sides', as before.
+                    new_set = local_set
+            else:
+                new_set = local_set
+            pythons = args.python or new_set.pythons
+            platforms = args.target or config.get("targets", [])
+            if not platforms and pyproject:
+                # An unpinned new side runs on the old side's Python (side_targets), so match markers on that.
+                platforms = load_uv_targets(pyproject, pythons or old_set.pythons or [running_python()])
+                if platforms:
+                    note = (
+                        f"wheelgap: note: targets from {pyproject} [tool.uv] required-environments: "
+                        f"{', '.join(platforms)}"
+                    )
+                    if any(p.startswith("musl-") for p in platforms):
+                        note += "; Linux markers select both glibc and musl targets"
+                    print(note, file=sys.stderr)
+            apple_android = {
+                "macos": args.macos or config.get("macos", DEFAULT_MACOS),
+                "ios": args.ios or config.get("ios", DEFAULT_IOS),
+                "android_api": args.android_api or config.get("android-api", DEFAULT_ANDROID_API),
+            }
+            targets = make_targets(pythons, platforms or None, glibc=glibc, musl=musl, **apple_android)
+            if next_note := next_python_note(pythons or []):
+                print(f"wheelgap: note: {next_note}", file=sys.stderr)
+            new_file: Source | None = None  # the new side's source, when it's a file on disk (not git's REF:PATH)
+            sides = []
+            sources = []
+            rows: list[Row] = []
+            pdm_skip: dict[Target, dict] = {}
+            installed: dict[Target, dict[int, Parent]] | None = None  # the NEW side's, from add_skipped
+            old_of: dict[Target, Target] | None = None  # the old side's own target for each new one (#870)
+            interpreter: dict | None = None
+            # Neither side named a Python: no -p, no --dockerfile, no [tool.wheelgap] python or .python-version (#870).
+            fallback = not args.python and not pythons
+            if args.deps:
+                if (index_variable := origin.index_env()) is not None:
+                    raise SourceError(
+                        f"--deps resolves from PyPI, but {index_variable} may point to another index; "
+                        "unset it or compare lockfiles instead"
+                    )
+                pins = []
+                for spec in (args.old, args.new):  # both checked before either is looked up
+                    if Path(spec).exists():
+                        raise SourceError(
+                            "--deps takes two pinned package specs, not local files; omit --deps for lockfiles"
+                        )
+                    pins.append(_pinned_spec(spec))
+                for pin in pins:
+                    # A resolver refusal raises DepsError (exit 2); a package it couldn't read is `unknown`, which
+                    # compares as it does for lockfiles.
+                    results = check_packages([pin], targets, deps=True)
+                    # A release PyPI doesn't have isn't an error to the resolver (it's `unknown`), but here it would
+                    # report the other side's whole tree, or the package itself, as a change.
+                    root = canonicalize_name(Requirement(pin[0]).name)
+                    if not any(canonicalize_name(r.name) == root and r.version for r in results):
+                        raise SourceError(f"--deps couldn't find {pin[0]}=={pin[1]} on PyPI")
+                    sides.append(merge(results, targets))
+                    # rows stays empty: comment suggestions are only for lockfiles.
+                    sources.append(Source("api", pypi_only=True))
+            else:
+                old_targets = targets
+                if args.dockerfile is not None or not args.python:
+                    if args.dockerfile is not None:
+                        if not Path(args.dockerfile).is_file():
+                            raise SourceError(f"--dockerfile {args.dockerfile}: no such file")
+                        new_set.image, new_set.dockerfile = _image(Path(args.dockerfile), args.dockerfile), "new"
+                        old_ref = read[0][1][0] if read[0][1] is not None else None
+                        old_path = old_dockerfile(args.dockerfile, args.old_dockerfile, old_ref, Path(tmp))
+                        if old_path is None:
+                            print(
+                                f"wheelgap: note: {args.dockerfile} isn't in {old_ref}, so the old side is "
+                                "checked on the new side's image",
+                                file=sys.stderr,
+                            )
+                        else:
+                            shown = args.old_dockerfile or (
+                                f"{old_ref}:{args.dockerfile}" if old_ref is not None else args.dockerfile
+                            )
+                            try:
+                                old_set.image, old_set.dockerfile = _image(old_path, shown), "old"
+                            except DockerfileError as e:
+                                # The base's image is only what the change is compared with: one wheelgap can't
+                                # read (a FROM ubuntu the change replaced) mustn't fail the new side's check.
+                                print(
+                                    f"wheelgap: note: the old side is checked on the new side's image: {e}",
+                                    file=sys.stderr,
+                                )
+                        for side in (old_set, new_set):
+                            if side.image is not None:
+                                side.where = "the Dockerfile"
+                    targets, old_targets = side_targets(args, config, platforms, [new_set, old_set], {**apple_android})
+                    fallback = fallback and not old_set.pythons and new_set.image is None and old_set.image is None
+                    if set(old_targets) != set(targets):  # the order of .python-version's lines isn't a move
+                        old_of = pair_targets(targets, old_targets)
+                        interpreter = {
+                            name: {
+                                "pythons": list(dict.fromkeys(t.python for t in side_targets_)),
+                                **({"from": side.where} if side.where else {}),
+                                **({"image": side.image.image} if side.image is not None and side.image.image else {}),
+                            }
+                            for name, side, side_targets_ in (
+                                ("old", old_set if old_set.pythons or old_set.image else new_set, old_targets),
+                                ("new", new_set if new_set.pythons or new_set.image else old_set, targets),
+                            )
+                        }
+                # With --dockerfile the image's platform is chosen, as -t is (the main command reads it so too).
+                if not platforms and args.dockerfile is None:
                     targets, narrowed = lock_default_targets([Path(path) for path, _ in read], targets)
                     if narrowed is not None:
                         print(f"wheelgap: note: {narrowed}", file=sys.stderr)
+                    if old_of is not None:
+                        old_targets, _ = lock_default_targets([Path(path) for path, _ in read], old_targets)
+                        old_of = pair_targets(targets, old_targets)
                 # A Python a pdm.lock side's targets leave out isn't compared (as a uv.lock's requires-python), so it
                 # isn't checked either: the main command's check would refuse it.
                 pdm_skip = pdm_not_covered(
                     [_pdm_lock_targets(Path(path)) for path, _ in read],
                     targets,
                     [_lock_python_range(Path(path)) for path, _ in read],
+                    old_of,
                 )
+                if old_of is not None:
+                    # A new target with no old one to compare with isn't compared (pair_targets).
+                    for t in targets:
+                        if t not in old_of and t not in pdm_skip:
+                            pdm_skip[t] = {
+                                "sides": ["old"],
+                                "python": t.python,
+                                "reason": f"the old side has no target like {t.label(True)} to compare it with",
+                                "unpaired": True,
+                            }
                 checked = [t for t in targets if t not in pdm_skip]
-                for path, ref in read:
+                for side_index, (path, ref) in enumerate(read):
                     if not checked:  # every target left out: nothing to check or compare
                         sides.append({})
                         sources.append(Source(str(path)))
                         continue
-                    results, source, rows = _check_lockfile(path, checked, online=False, offline=False)
+                    on = targets
+                    if side_index == 0 and old_of is not None:
+                        on = list(dict.fromkeys(old_of[t] for t in checked))
+                    results, source, side_rows = _check_lockfile(
+                        path, on if on is not targets else checked, online=False, offline=False
+                    )
                     if ref is not None:
                         # An omitted parent or pdm.toml may name an index, so don't assume PyPI provenance.
                         source.pypi_only = False
-                    packages = merge(results, targets)
-                    installed = add_skipped(packages, source, targets)
+                    packages = merge(results, on)
+                    side_installed = add_skipped(packages, source, on)
+                    if side_index == 0 and old_of is not None:
+                        packages = rekey(packages, old_of, targets)
+                    else:
+                        rows, installed = side_rows, side_installed
                     sides.append(packages)
                     sources.append(source)
                 if checked and read[1][1] is None:
                     new_file = sources[1]
     except Exception as e:  # unknown targets, unreadable or malformed lockfiles, a REF:PATH git can't read
-        # The main command prints these two without the exception's name, and their text is written for people.
-        prefix = "" if isinstance(e, (SourceError, TargetError)) else f"{type(e).__name__}: "
+        # The main command prints these without the exception's name, and their text is written for people.
+        prefix = "" if isinstance(e, (SourceError, TargetError, DockerfileError)) else f"{type(e).__name__}: "
         print(f"wheelgap: error: {prefix}{e}", file=sys.stderr)
         if args.json:  # as the main command does, so scripts needn't parse stderr
             print(json.dumps({"error": {"message": str(e), "type": type(e).__name__}}))
@@ -1265,9 +1603,17 @@ def _main(argv: list[str] | None, prog: str) -> int:
         sides[0],
         sides[1],
         targets,
-        {**pdm_skip, **not_covered(sources, targets)},
-        behind_missing(sides[0], sides[1], sources[0], sources[1], targets, installed),
+        {**pdm_skip, **not_covered(sources, targets, old_of)},
+        behind_missing(sides[0], sides[1], sources[0], sources[1], targets, installed, old_of),
     )
+    report.interpreter = interpreter
+    if fallback:
+        report.running_python = running_python()
+        print(
+            f"wheelgap: note: neither side names a Python (no -p, --dockerfile, [tool.wheelgap] python or "
+            f".python-version), so both are checked on the Python wheelgap runs on, {report.running_python}",
+            file=sys.stderr,
+        )
     fixes = None
     if args.fix:
         try:
@@ -1291,6 +1637,8 @@ def _main(argv: list[str] | None, prog: str) -> int:
                 pass  # An optional lookup must not change the comparison's report or exit code.
         print(json_report(report, targets, fixes))
     else:
+        if report.interpreter is not None:
+            print(interpreter_line(report.interpreter))
         for line in report.lines + report.not_counted_lines:
             print(line)
         left_out = len(report.not_compared)

@@ -33,7 +33,7 @@ esac
 set -- $WHEELGAP_ARGS
 lockfile=${1:-}
 case "$lockfile" in
-  "" | -* | /* | diff) fail "args must start with the lockfile's path in the checkout, e.g. uv.lock -p 3.13 -t linux-aarch64" ;;
+  "" | -* | /* | diff) fail "args must start with the lockfile's path in the checkout, e.g. uv.lock -t linux-aarch64" ;;
 esac
 shift
 [ -f "$lockfile" ] || fail "args must start with the lockfile's path in the checkout, and that file must exist"

@@ -285,6 +285,8 @@ def test_the_comment_payload_fits_github(tmp_path, capsys):
         (json.dumps(diff_report()), 2, "doesn't match its report"),  # a valid report, but exit 2
         (json.dumps(diff_report(worse=[worse_entry()])), 2, "doesn't match its report"),
         (json.dumps(diff_report()), 3, "doesn't match its report"),
+        # Neither side named a Python, so the runner's own was checked: never a pass (#870).
+        (json.dumps({**diff_report(), "running_python": "3.12"}), 0, "no Python to check"),
     ],
 )
 def test_errors_and_disagreements_never_pass(tmp_path, capsys, content, code, says):
@@ -975,3 +977,73 @@ def test_a_malformed_not_compared_is_never_a_pass(tmp_path, capsys, not_compared
     argv = ["report", "--diff-json", str(tmp_path / "diff.json"), "--exit-code", "0", "--lockfile", "uv.lock"]
     assert ac.main([*argv, "--base", "main", "--markdown", str(tmp_path / "r.md")]) == 2
     assert "printed something other than its report" in (tmp_path / "r.md").read_text(encoding="utf-8")
+
+
+# #870: a change that moves the project to another Python or image.
+
+
+def test_the_report_says_the_change_moved_to_another_image(tmp_path, capsys):
+    data = diff_report()
+    data["interpreter"] = {
+        "old": {"pythons": ["3.14"], "from": "the Dockerfile", "image": "python:3.14-alpine"},
+        "new": {"pythons": ["3.15"], "from": "the Dockerfile", "image": "python:3.15-alpine"},
+    }
+    (tmp_path / "diff.json").write_text(json.dumps(data), encoding="utf-8")
+    argv = ["report", "--diff-json", str(tmp_path / "diff.json"), "--exit-code", "0", "--lockfile", "uv.lock"]
+    assert ac.main([*argv, "--base", "main", "--markdown", str(tmp_path / "r.md")]) == 0
+    text = (tmp_path / "r.md").read_text(encoding="utf-8")
+    assert (
+        "<p>This change moves from <code>python&#58;3&#46;14-alpine</code> to <code>python&#58;3&#46;15-alpine</code> "
+        "(read from the Dockerfile), so each side is checked on its own Python: a package that has no wheel for the "
+        "new one counts as worse.</p>"
+    ) in text
+
+
+def test_the_report_says_the_change_moved_to_another_python(tmp_path, capsys):
+    data = diff_report()
+    data["interpreter"] = {
+        "old": {"pythons": ["3.14"], "from": ".python-version"},
+        "new": {"pythons": ["3.15"], "from": ".python-version"},
+    }
+    (tmp_path / "diff.json").write_text(json.dumps(data), encoding="utf-8")
+    argv = ["report", "--diff-json", str(tmp_path / "diff.json"), "--exit-code", "0", "--lockfile", "uv.lock"]
+    assert ac.main([*argv, "--base", "main", "--markdown", str(tmp_path / "r.md")]) == 0
+    assert "This change moves from Python <code>3&#46;14</code> to Python <code>3&#46;15</code> (read from " in (
+        tmp_path / "r.md"
+    ).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("interpreter", ["3.15", {"old": "x"}, {"old": {"pythons": "3.14"}, "new": {"pythons": []}}])
+def test_a_malformed_interpreter_is_left_out(tmp_path, capsys, interpreter):
+    data = diff_report()
+    data["interpreter"] = interpreter
+    (tmp_path / "diff.json").write_text(json.dumps(data), encoding="utf-8")
+    argv = ["report", "--diff-json", str(tmp_path / "diff.json"), "--exit-code", "0", "--lockfile", "uv.lock"]
+    assert ac.main([*argv, "--base", "main", "--markdown", str(tmp_path / "r.md")]) == 0
+    assert "This change moves" not in (tmp_path / "r.md").read_text(encoding="utf-8")
+
+
+def test_a_move_to_a_python_the_lock_leaves_out_is_said_as_a_move(tmp_path, capsys):
+    data = diff_report()
+    data["not_compared"] = [
+        {
+            "target": "linux-x86_64",
+            "sides": ["new"],
+            "python": "3.15",
+            "moved": True,
+            "reason": "the new side runs Python 3.15 (the old one 3.14), which the new lockfile's requires-python "
+            "(<3.15) leaves out",
+        }
+    ]
+    (tmp_path / "diff.json").write_text(json.dumps(data), encoding="utf-8")
+    argv = ["report", "--diff-json", str(tmp_path / "diff.json"), "--exit-code", "0", "--lockfile", "uv.lock"]
+    assert ac.main([*argv, "--base", "main", "--markdown", str(tmp_path / "r.md")]) == 0
+    log = capsys.readouterr().out.splitlines()
+    assert (
+        "::warning::wheelgap: This change moves to Python 3.15, which the new lockfile isn't made for, so installing "
+        "it there fails. The job summary has the details."
+    ) in log
+    assert not any("drops" in line for line in log)
+    text = (tmp_path / "r.md").read_text(encoding="utf-8")
+    assert "<b>The new lockfile isn't made for the Python this change moves to.</b>" in text
+    assert "drops Python" not in text

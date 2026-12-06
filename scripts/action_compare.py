@@ -288,8 +288,45 @@ def _valid(data: object) -> bool:
 
 
 def dropped(entry: dict) -> bool:
-    """A target only the new lockfile leaves out: the change dropped its Python."""
-    return entry.get("sides") == ["new"]
+    """A target only the new lockfile leaves out: the change dropped its Python (not a move to a new Python)."""
+    return entry.get("sides") == ["new"] and not entry.get("moved")
+
+
+def moved(entry: dict) -> bool:
+    """A target on the Python the change moved to (#870), which the new lockfile's requires-python leaves out."""
+    return entry.get("sides") == ["new"] and entry.get("moved") is True
+
+
+def moved_pythons(data: dict) -> list[str]:
+    """The Pythons the change moved to that the new lockfile leaves out, once each."""
+    return list(dict.fromkeys(str(entry.get("python", "?")) for entry in data.get("not_compared", []) if moved(entry)))
+
+
+def interpreter_text(data: dict) -> str:
+    """The line saying the two sides ran on different Pythons or images (diff's `interpreter`, #870), or "". Its
+    values come from the pull request's files, so each is escaped, and a malformed entry is left out."""
+    info = data.get("interpreter")
+    if not isinstance(info, dict):
+        return ""
+    sides = [info.get("old"), info.get("new")]
+    if not all(isinstance(side, dict) for side in sides):
+        return ""
+    old, new = sides
+    images = [side.get("image") for side in sides]
+    if all(isinstance(image, str) and image for image in images) and images[0] != images[1]:
+        what = f"from {code(images[0])} to {code(images[1])}"
+    else:
+        pythons = [side.get("pythons") for side in sides]
+        if not all(isinstance(ps, list) and ps and all(isinstance(p, str) for p in ps) for ps in pythons):
+            return ""
+        what = " to ".join(f"Python {', '.join(code(p) for p in ps[:MAX_UNCHECKED])}" for ps in pythons)
+        what = f"from {what}"
+    where = {side.get("from") for side in sides if isinstance(side.get("from"), str)}
+    said = f" (read from {' and '.join(sorted(esc(w) for w in where))})" if where else ""
+    return (
+        f"<p>This change moves {what}{said}, so each side is checked on its own Python: a package that has no wheel "
+        "for the new one counts as worse.</p>"
+    )
 
 
 def dropped_pythons(data: dict) -> list[str]:
@@ -317,16 +354,32 @@ def not_compared_lines(data: dict) -> list[str]:
 
     drops: dict[tuple[str, str], list[str]] = {}
     other: dict[str, list[str]] = {}
+    moves: dict[str, list[str]] = {}
+    unpaired: list[str] = []
     for entry in data.get("not_compared", []):
         if dropped(entry):
             drops.setdefault((str(entry.get("python", "?")), entry["reason"]), []).append(entry["target"])
+        elif moved(entry):
+            moves.setdefault(entry["reason"], []).append(entry["target"])
+        elif entry.get("unpaired") is True:
+            unpaired.append(entry["target"])
         else:
             other.setdefault(entry["reason"], []).append(entry["target"])
     out = [
+        f"<p><b>The new lockfile isn't made for the Python this change moves to.</b> {code(reason, MAX_MESSAGE)}, so "
+        f"installing it there fails. Not compared: {names(targets)}.</p>"
+        for reason, targets in moves.items()
+    ]
+    out += [
         f"<p><b>This change drops Python {esc(python)} support.</b> {code(reason, MAX_MESSAGE)}, so installing the "
         f"new lock there now fails. Not compared: {names(targets)}; the drop doesn't count as worse.</p>"
         for (python, reason), targets in drops.items()
     ]
+    if unpaired:
+        out.append(
+            f"<p>Not compared: {names(unpaired)}. The base side has no target on that platform to compare with, so "
+            "nothing there counts as worse.</p>"
+        )
     for reason, targets in other.items():
         out.append(
             f"<p>Not compared: {names(targets)}. {code(reason, MAX_MESSAGE)}: a lock isn't made for a Python outside "
@@ -375,6 +428,15 @@ def load(path: str, exit_code: int) -> tuple[dict | None, str]:
         return None, f"{diff} couldn't compare them: {code(data['error'].get('message', '?'), MAX_MESSAGE)}"
     if not _valid(data):
         return None, f"{diff} exited {int(exit_code)} and printed something other than its report."
+    if "running_python" in data:
+        # Neither side named a Python, so the runner's own was checked: a pass would say nothing about where the
+        # project runs, and a Python bump would go unseen (#870). Fixed text only; the version isn't quoted.
+        return None, (
+            "no Python to check: <code>args</code> has no <code>-p</code> or <code>--dockerfile</code>, and "
+            "wheelgap found no Python it can read in a <code>.python-version</code> beside the lockfile or in "
+            "<code>python</code> under <code>[tool.wheelgap]</code>, so only the runner's own Python would be "
+            "checked. Add one of those (<code>-p 3.13</code> is the quickest)."
+        )
     listed = bool(data["worse"] or data["new"])
     if exit_code not in (0, 1) or listed != (exit_code == 1):
         return None, f"{diff} exited {int(exit_code)}, which doesn't match its report, so neither is trusted."
@@ -409,6 +471,8 @@ def report(
     resolved = "<b>Resolved.</b> " if comment and not listed and not data.get("not_counted") else ""
     said = counts(len(data["worse"]), len(data["new"]), compared(data), bool(data.get("not_compared")))
     header.append(f"<p>{resolved}{compared_with} {said}</p>")
+    if moved_to := interpreter_text(data):
+        header += ["", moved_to]
     if skipped := not_compared_lines(data):
         header += ["", *skipped]
     if excused := not_counted_lines(data):
@@ -671,6 +735,13 @@ def run(args: argparse.Namespace) -> int:
     print(f"wheelgap: {said}{skipped} The job summary has the details.")
     for line in annotations(data, args.lockfile):
         print(line)
+    for python in moved_pythons(data):
+        # As for a dropped Python: fixed text and a checked version only.
+        what = f"Python {python}" if PYTHON.fullmatch(python) else "a new target Python"
+        print(
+            f"::warning::wheelgap: This change moves to {what}, which the new lockfile isn't made for, so installing "
+            "it there fails. The job summary has the details."
+        )
     for python in dropped_pythons(data):
         # A workflow command on purpose, so it can't be missed: fixed text and a version checked to be one, never
         # the reason (it quotes the pull request's lockfile).

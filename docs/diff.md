@@ -18,6 +18,47 @@ each lockfile with `wheelgap --index-url` instead. For the same reason, `index-u
 current directory's with `--deps`: the main command would check those packages on that index, and 0.13.0's diff
 checked PyPI instead without a word. Check each lockfile with `wheelgap` there.
 
+## When the change moves to another Python {#python-moves}
+
+A pull request can break the install without touching the lockfile: a base image bump from `python:3.14-alpine` to
+`python:3.15-alpine`, or a `.python-version` that moves from 3.14 to 3.15. Every package with no wheel for the new
+Python then builds from source. So without `-p`, each side is checked on the Python it runs on:
+
+- its image's, with `--dockerfile` (the old side's copy is `PATH` at the `OLD` input's git ref, so with
+  `origin/main:uv.lock` it's `origin/main:Dockerfile`);
+- else its own `python` in `[tool.wheelgap]`, else its own `.python-version`. Each `REF:PATH` side reads
+  `pyproject.toml` and `.python-version` beside `PATH` at its ref, so a change to them counts. A file or directory
+  input reads them from the working tree;
+- else the other side's (a side with none of these runs where the other does), else, for a `REF:PATH` new side, the
+  working tree's, else the running Python. That last one is said in a note, and `--json` adds `running_python` with
+  its version, since it may not be where the project runs: the Action's `compare-to` gate then stops with an error
+  rather than pass on the runner's Python.
+
+When the two sides differ, each new target is compared with an old one. The platform: the same one, else the same
+architecture across a change of libc (an image moved from Debian to Alpine compares `musl-x86_64` with `linux-x86_64`).
+The Python: the same one, else the old side's newest of the same kind (3.15 with 3.14, 3.15t with 3.14t; a GIL Python
+isn't compared with a free-threaded one, which often lacks wheels the GIL build has), else the newest of the other kind
+(3.14t with 3.14). The order of `.python-version`'s lines doesn't matter. A package that had a wheel on the old
+Python and has none on the new one counts as worse:
+
+```
+$ wheelgap diff origin/main:uv.lock uv.lock --dockerfile Dockerfile
+python:3.14.8-alpine → python:3.15.0-alpine (from the Dockerfile):
+pydantic-core (via fastapi) 2.46.5
+  musl-x86_64: ✓ → ● source
+selectolax 0.4.13
+  musl-x86_64: ✓ → ● source
+2 packages got worse.
+```
+
+That's axsddlr/vlrggapi#232, a Dependabot bump that failed its Docker build on exactly those two packages. `--json`
+adds an `interpreter` key with each side's `pythons`, where they came `from` and its `image`; `targets` are the new
+side's. If the new Python is one the new lockfile's `requires-python` leaves out, that target isn't compared and the
+note says `uv sync` there fails (for a pdm.lock, `pdm install`); like a dropped Python, that's a warning, not a failure.
+An old Dockerfile wheelgap can't read (`FROM ubuntu`), or one the change adds, is a note, and that side runs on the new
+image; so is an old `[tool.wheelgap]` table with a bad `python` value (that side then reads its `.python-version`). A `.python-version` is read beside the lockfile only,
+as the main command reads it. With `-p`, both sides run on the Pythons given, as before.
+
 ## Comparing two package versions
 
 To compare a package's whole dependency tree between two releases without a lockfile, give two pinned specs and
@@ -39,7 +80,7 @@ it couldn't read is `unknown`, as in a lockfile.
 | --- | --- |
 | `OLD` | the lockfile before the change: a file, a directory, or git's `REF:PATH`; with `--deps`, a pinned `name==1.2` |
 | `NEW` | the lockfile after the change, in the same forms |
-| `-p`, `--python VER` | target Python, repeatable (default: `python` in `[tool.wheelgap]`, else `.python-version`, else the running Python); `next` and `next-t` work too |
+| `-p`, `--python VER` | target Python for both sides, repeatable (default: each side's own `python` in `[tool.wheelgap]`, else its `.python-version`, else the running Python; see [below](#python-moves)); `next` and `next-t` work too |
 | `-t`, `--target PLATFORM` | target platform, repeatable |
 | `--glibc X.Y` | glibc version for `linux-*` targets (default: 2.36), e.g. `--glibc 2.28` for RHEL 8 |
 | `--musl X.Y` | musl version for `musl-*` targets (default: 1.2) |
@@ -47,16 +88,18 @@ it couldn't read is `unknown`, as in a lockfile.
 | `--macos X.Y` | minimum macOS for `macos-*` targets (default: 14.0) |
 | `--ios X.Y` | minimum iOS for `ios-*` targets (default: 13.0) |
 | `--android-api N` | minimum Android API level for `android-*` targets (default: 24) |
+| `--dockerfile PATH` | take each side's Python, platform and glibc or musl from this Dockerfile's final image, read as the main command's [`--dockerfile`](cli.md#dockerfile) reads it (with each global `ARG`'s default; there's no `--build-arg` here, and an image the new side can't read is an error even with `-p` and `-t`): the new side's from `PATH`, the old side's from `PATH` at the `OLD` input's git ref ([below](#python-moves)); `-p` and `-t` still win |
+| `--old-dockerfile PATH` | with `--dockerfile`, the old side's Dockerfile when `OLD` isn't a `REF:PATH` |
 | `--json` | print one JSON object instead of the text report |
 | `--deps` | `OLD` and `NEW` are pinned releases: resolve and compare their whole trees ([above](#comparing-two-package-versions)) |
-| `--fix` | **after 0.14.0**: also say how to fix each listed gap, as the main command's [`--fix`](cli.md#fix) does ([below](#fix)); not with `--deps` |
+| `--fix` | also say how to fix each listed gap, as the main command's [`--fix`](cli.md#fix) does ([below](#fix)); not with `--deps` |
 
-The same `-p` and `-t` apply to both lockfiles. `wheelgap diff` reads `[tool.wheelgap]` (`python`, `targets`, `glibc`,
-`musl`, `distro`, `macos`, `ios`, `android-api`), `[tool.uv] required-environments` and `.python-version` from the
-`NEW` input's project directory only, never `OLD`'s, with command-line flags winning over them just as in the main
-command. For a `REF:PATH` input that's the folder of `PATH` in the current directory's working tree, not the copy at
-`REF`, so uncommitted settings apply; with `--deps`, it's the current directory. Keys `diff` doesn't use yet (`ignore`,
-`advisory`, `groups`, ...) are accepted and ignored. `--advisory` doesn't work with `wheelgap diff` yet.
+The same `-p` and `-t` apply to both lockfiles. `wheelgap diff` reads `[tool.wheelgap]` (`targets`, `glibc`,
+`musl`, `distro`, `macos`, `ios`, `android-api`) and `[tool.uv] required-environments` from the `NEW` input's
+project directory in the working tree. For `REF:PATH`, it uses the working-tree folder of `PATH`. With `--deps`,
+it uses the current directory. Command-line flags take precedence. Without `-p`, each side's Python comes from
+its own project ([see Python moves](#python-moves)). Keys `diff` doesn't use yet (`ignore`, `advisory`, `groups`, ...)
+are accepted and ignored. `--advisory` doesn't work with `wheelgap diff` yet.
 
 ## What counts as worse
 
@@ -72,7 +115,7 @@ Both lockfiles are checked and packages are matched by name. Per target:
   index) is "skipped" on that target and treated like `unknown`. Skipped on both sides is unchanged. A new skipped
   package counts as a new gap, except a uv `virtual` project, which installs nothing.
 - A package listed more than once (a `uv.lock` fork) takes its worst status on each target.
-- **After 0.14.0**, a target whose Python either lockfile's `requires-python` leaves out (`-p 3.13` for a lock
+- A target whose Python either lockfile's `requires-python` leaves out (`-p 3.13` for a lock
   made for `>=3.14`) isn't compared, and a note on stderr says so. A lock isn't made for a Python outside its range:
   uv keeps only the wheels that range can use, and the main command
   [looks its PyPI packages up again](how-it-works.md#index-lookups) for that Python but can't do that for packages
@@ -99,7 +142,7 @@ as a new package rather than as the one it replaced.
 
 ### Behind a package that was already missing {#behind-missing}
 
-**After 0.14.0**, on a `uv.lock`, a gap doesn't count when every install that needs it already failed on that target
+On a `uv.lock`, a gap doesn't count when every install that needs it already failed on that target
 before the change. A package is a *blocker* on a target when it's `missing` there (no wheel and no sdist, so nothing
 installs it) in both lockfiles, wherever it's installed. A new package with a gap, or a package that newly has a gap,
 doesn't count on that target when both hold:
@@ -146,7 +189,7 @@ lock has on a target, check it with `wheelgap uv.lock`.
 
 ## Fixes {#fix}
 
-**After 0.14.0**, `--fix` adds each listed gap's way out: what [`wheelgap NEW --fix`](cli.md#fix) says for that
+`--fix` adds each listed gap's way out: what [`wheelgap NEW --fix`](cli.md#fix) says for that
 package and target, an upgrade to the nearest newer official release with the wheel first, else an unofficial gap
 wheel, else none and why. Only the packages the report lists are looked up, on PyPI, so an unchanged gap costs
 nothing, and names are judged as `wheelgap NEW --fix` judges them, by the NEW input
@@ -183,24 +226,24 @@ it at that ref, if any), so its format is detected and read as usual. `PATH` is 
   where its gap counts and in `not_counted` for the others, and only in `not_counted` when it counts on none;
 - `direct` (on `worse` and `new` entries, only when known): per target label, the direct dependencies that bring the
   package in; absent for a direct dependency or an input without a dependency graph;
-- `file` and `line` (on `worse` and `new` entries, **after 0.14.0**): where the package is written in NEW, as
+- `file` and `line` (on `worse` and `new` entries): where the package is written in NEW, as
   [`--github-annotations`](cli.md#github-annotations) finds it, when every entry of the name is on that one line:
   `file` relative to NEW's folder with forward slashes (NEW's own name, or a requirements file it includes with
   `-r`), and the 1-based `line` in it. Both are absent otherwise, and when NEW is git's `REF:PATH`. The Action's
   `compare-to` puts its annotation there;
 - `unchecked`: the names of packages that were `unknown` on both sides of a target at the same version, so neither
   side could be checked there;
-- `not_compared` (**after 0.14.0**): the targets left out because either lockfile's `requires-python` (or a
+- `not_compared`: the targets left out because either lockfile's `requires-python` (or a
   `pdm.lock`'s targets) leaves out their Python ([above](#what-counts-as-worse)), each with its `target` label, its `python`, the `sides` that leave
   it out (`old`, `new` or both; `["new"]` alone means the change dropped that Python) and a `reason`;
-- `not_counted` (**after 0.14.0**): the gaps that don't count because every install that needs them already needed a
+- `not_counted`: the gaps that don't count because every install that needs them already needed a
   package that was missing on that target ([above](#behind-missing)). Each entry is shaped like one in `new` or
   `worse`, with `change` saying which (`"new"` or `"worse"`), and a `behind` list on each target naming the nearest
   blockers on the way to it;
-- `blocked_targets` (**after 0.14.0**): each target with something in `not_counted`, with its `target` label, its
+- `blocked_targets`: each target with something in `not_counted`, with its `target` label, its
   `blockers` and a `reason`;
 - `summary`: the `worse` and `new` counts, the entries of those two lists; `not_counted` isn't in them;
-- `fix` (on each target of `worse` and `new`, with `--fix`, **after 0.14.0**): that gap's way out, as `fix` in the
+- `fix` (on each target of `worse` and `new`, with `--fix`): that gap's way out, as `fix` in the
   main command's [`--json`](output.md#json) has it (`kind` `upgrade`, `gap_wheel` or `none`); absent for an `unknown`
   or skipped cell, which `--fix` has no answer for;
 - `fix_summary` (with `--fix`): the counts of the listed gaps, as the main command's.

@@ -9,7 +9,9 @@ inputs:
   args:
     description: >
       Arguments passed to wheelgap, e.g. "uv.lock -p 3.13 -t linux-aarch64,musl-x86_64".
-      Pass -p explicitly: otherwise the runner's own Python version is assumed.
+      For a plain check, pass -p: otherwise the runner's own Python version is assumed. With compare-to, leave -p
+      out so a Python bump is caught: the Python then comes from .python-version, [tool.wheelgap] or --dockerfile,
+      and with none of those the step stops with an error.
     required: false
     default: ""
   summary:
@@ -19,8 +21,9 @@ inputs:
   compare-to:
     description: >
       "base" to fail only when the pull request makes the lockfile worse than on its base branch, or a git ref to
-      compare with (e.g. origin/main). args must then start with the lockfile, followed by -p and -t only, e.g.
-      "uv.lock -p 3.13 -t linux-aarch64,musl-aarch64". "base" works on pull_request events with actions/checkout's
+      compare with (e.g. origin/main). args must then start with the lockfile, followed by wheelgap diff's own
+      options only, e.g. "uv.lock -t linux-aarch64,musl-aarch64" (the Python from .python-version), or "uv.lock --dockerfile Dockerfile" to
+      also catch a base image bump (each side is then checked on its own image's Python). "base" works on pull_request events with actions/checkout's
       default merge commit. Empty (the default) checks the lockfile as usual.
     required: false
     default: ""
